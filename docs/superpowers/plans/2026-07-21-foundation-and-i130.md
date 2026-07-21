@@ -12,9 +12,10 @@
 
 - Node.js 18+, npm as package manager.
 - `vite` ^5, `react`/`react-dom` ^18, `react-router-dom` ^6, `vitest` ^1, `@testing-library/react` ^14, `@testing-library/jest-dom` ^6, `@supabase/supabase-js` ^2, `pdf-lib` ^1.17.
+- `@neslinesli93/qpdf-wasm` ^0.3 as a **devDependency only** (asset-prep step, not shipped in the runtime bundle) — added mid-plan after Task 2's spike found the real I-130 PDF is encrypted (see Task 2 for details and rationale). ISC license wrapping Apache-2.0 `qpdf`; do not substitute `mupdf` for this purpose — it was evaluated and rejected for the runtime library specifically because it's AGPL-3.0, a licensing risk for a commercial product.
 - Supabase CLI must be installed and available as `supabase` on PATH for Task 4 (RLS testing requires `supabase start` running a local stack).
 - Per the design spec: **pure data transcription only** — no eligibility logic, no e-filing, no document upload in this plan.
-- USCIS PDFs are U.S. government works (not copyrighted), so the downloaded blank form is committed to the repo as a build asset.
+- USCIS PDFs are U.S. government works (not copyrighted), so the downloaded blank form is committed to the repo as a build asset. The committed asset is the **decrypted** version (see Task 2) — `pdf-lib` cannot read the original encrypted download at all.
 - All new source files use `.jsx` for files containing JSX, `.js` for plain modules.
 
 ---
@@ -159,18 +160,64 @@ git commit -m "chore: scaffold Vite/React app with Vitest"
 ### Task 2: Verification spike — I-130 PDF field inspection
 
 **Files:**
+- Create: `scripts/decryptPdf.mjs`
 - Create: `scripts/inspectPdfFields.mjs`
-- Create (downloaded manually): `assets/forms/i-130.pdf`
-- Create (script output, saved manually): `assets/forms/i-130-fields-report.txt`
+- Create (downloaded manually, then overwritten with the decrypted version by Step 2): `assets/forms/i-130.pdf`
+- Create (script output): `assets/forms/i-130-fields-report.txt`
+- Modify: `package.json` (add `@neslinesli93/qpdf-wasm` devDependency)
 
 **Interfaces:**
 - Produces: `assets/forms/i-130-fields-report.txt`, a plain-text list of every AcroForm field name + type found on the real I-130 PDF. Task 9 consumes this to author the field mapping.
+- Produces: `assets/forms/i-130.pdf` as the **decrypted** PDF (the committed asset is not the raw USCIS download — see Step 2).
+
+**Why a decrypt step exists:** an earlier run of this task found the raw USCIS download is encrypted (standard PDF encryption, empty user password — opens fine in any PDF reader/browser, but `pdf-lib` has no decryption support at all; its `ignoreEncryption` option only suppresses the load-time error, it does not decrypt anything, so every field lookup silently returns nothing). This was verified directly: loading the raw file with `pdf-lib` throws `"Input document to PDFDocument.load is encrypted"` without `ignoreEncryption`, and returns 0 fields with it. `mupdf` was evaluated as a fix (it reads the file correctly, all 450 real AcroForm fields, hybrid-XFA field names like `form1[0].#subform[0].Pt2Line4a_FamilyName[0]`) but is **AGPL-3.0 licensed** and was rejected as the runtime library for that reason. The chosen fix decrypts the PDF once, as a build-time asset-prep step, using `qpdf` (Apache-2.0) via the `@neslinesli93/qpdf-wasm` WASM wrapper (ISC license) — a devDependency only, never shipped in the app's runtime bundle. Once decrypted, `pdf-lib` reads it with zero errors and finds all 450 fields (it also automatically strips the file's residual XFA data, which is expected and fine — this plan only needs the AcroForm fields, per the design spec's pure-transcription scope).
 
 - [ ] **Step 1: Download the current I-130 PDF**
 
-Go to `https://www.uscis.gov/i-130` in a browser, download the current edition's fillable PDF, save it as `assets/forms/i-130.pdf` in this repo. Note the edition date printed on the form (footer, format `MM/DD/YY`) — you'll need it in later tasks.
+Go to `https://www.uscis.gov/i-130` in a browser, download the current edition's fillable PDF (in the "Forms and Document Downloads" section, the `i-130.pdf` link), save it as `assets/forms/i-130.pdf` in this repo. Note the edition date printed on the form (footer, format `MM/DD/YY`) — you'll need it in later tasks. (As of this writing the edition date is `04/01/24`; confirm against your own download rather than assuming this is still current.)
 
-- [ ] **Step 2: Write the field-inspection script**
+- [ ] **Step 2: Add the qpdf-wasm devDependency and write the decrypt script**
+
+Run:
+```bash
+npm install --save-dev @neslinesli93/qpdf-wasm
+```
+
+`scripts/decryptPdf.mjs`:
+```js
+import createModule from '@neslinesli93/qpdf-wasm';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const filePath = process.argv[2];
+if (!filePath) {
+  console.error('Usage: node scripts/decryptPdf.mjs <path-to-pdf>');
+  process.exit(1);
+}
+
+const wasmPath = path.resolve('node_modules/@neslinesli93/qpdf-wasm/dist/qpdf.wasm');
+const qpdf = await createModule({ locateFile: () => wasmPath });
+
+const inputBytes = readFileSync(filePath);
+qpdf.FS.writeFile('/input.pdf', new Uint8Array(inputBytes));
+
+const exitCode = qpdf.callMain(['--decrypt', '/input.pdf', '/output.pdf']);
+if (exitCode !== 0) {
+  console.error(`qpdf exited with code ${exitCode}`);
+  process.exit(1);
+}
+
+const outputBytes = qpdf.FS.readFile('/output.pdf');
+writeFileSync(filePath, Buffer.from(outputBytes));
+console.log(`Decrypted ${filePath} in place (${outputBytes.length} bytes).`);
+```
+
+- [ ] **Step 3: Run the decrypt script against the downloaded PDF**
+
+Run: `node scripts/decryptPdf.mjs assets/forms/i-130.pdf`
+Expected: `Decrypted assets/forms/i-130.pdf in place (NNNNNN bytes).` with exit code 0. This overwrites the file at that path with the decrypted version — the encrypted original is not kept (it's a straight re-download from USCIS if ever needed again, not meaningfully different data).
+
+- [ ] **Step 4: Write the field-inspection script**
 
 `scripts/inspectPdfFields.mjs`:
 ```js
@@ -198,21 +245,22 @@ for (const field of fields) {
 }
 ```
 
-- [ ] **Step 3: Run the script against the real PDF**
+- [ ] **Step 5: Run the script against the decrypted PDF**
 
 Run: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf | tee assets/forms/i-130-fields-report.txt`
 
 (On Windows PowerShell: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf | Tee-Object assets/forms/i-130-fields-report.txt`)
 
 **Decision point:**
-- If `Has XFA entry on AcroForm` is `false` and `Field count` is more than a handful (I-130 has many fields across its parts) — proceed to Task 3.
-- If `Has XFA entry` is `true`, or field count is near zero, **stop**. This is outside this plan's assumptions; consult the coordinate-based-text fallback noted in the design spec (`docs/superpowers/specs/2026-07-21-immigration-form-prefill-design.md`, Risks section) before continuing with Tasks 9-11.
+- Expected result on the decrypted file: `Has XFA entry on AcroForm: false` (pdf-lib strips XFA on load, so by the time you query the catalog here it's already gone — this is normal) and `Field count: 450`. If you see a materially different field count (e.g. still 0, or an error), the decrypt step did not work — re-check Step 3's output, do not proceed.
+- If field count is a large number close to 450 — proceed to Task 3.
+- If field count is still near zero after decryption, **stop** — this means the file has a further issue beyond encryption; escalate rather than guessing at another fallback.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add scripts/inspectPdfFields.mjs assets/forms/i-130.pdf assets/forms/i-130-fields-report.txt
-git commit -m "spike: verify I-130 PDF uses standard AcroForm fields, capture field report"
+git add package.json package-lock.json scripts/decryptPdf.mjs scripts/inspectPdfFields.mjs assets/forms/i-130.pdf assets/forms/i-130-fields-report.txt
+git commit -m "spike: decrypt I-130 PDF, verify standard AcroForm fields, capture field report"
 ```
 
 ---
