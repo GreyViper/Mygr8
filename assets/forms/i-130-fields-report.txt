@@ -1,0 +1,2 @@
+Has XFA entry on AcroForm: false
+Field count: 0
