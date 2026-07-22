@@ -1973,12 +1973,14 @@ git commit -m "feat: form review + generate UI wired into case detail"
 
 - [ ] **Step 1: Write the test**
 
+**Correction (added before dispatch): the original loop below called `field.getText()` on every mapped field, but the real I-130 mapping includes `matchValue` (checkbox) fields as well as text fields — `PDFCheckBox` has no `getText()` method, so this would throw. The version below branches on whether the mapping entry has `matchValue` and asserts checkbox state via `isChecked()` instead, and no longer skips falsy-but-meaningful values (a resolved `false` for an unchecked box is a real, assertable value, not "nothing to check").**
+
 `src/features/forms/i130-e2e.test.js`:
 ```js
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
-import mappingConfig from './mappings/i130-<edition>.json';
+import mappingConfig from './mappings/i130-2024-04.json';
 import { resolveMapping } from './engine/resolveMapping';
 import { fillPdf } from './engine/fillPdf';
 
@@ -2020,15 +2022,19 @@ describe('I-130 end-to-end generation', () => {
 
     for (const entry of mappingConfig.fields) {
       const expected = values[entry.pdfField];
-      if (!expected) continue;
       const field = form.getField(entry.pdfField);
-      expect(field.getText()).toBe(expected);
+
+      if ('matchValue' in entry) {
+        expect(field.isChecked()).toBe(expected);
+      } else if (expected) {
+        // Empty strings are legitimately unassertable (no value to compare against
+        // a rendered field), but a real resolved value must round-trip exactly.
+        expect(field.getText()).toBe(expected);
+      }
     }
   });
 });
 ```
-
-(Replace `<edition>` with the actual filename from Task 9.)
 
 - [ ] **Step 2: Run to verify it passes**
 
