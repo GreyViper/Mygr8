@@ -1420,6 +1420,8 @@ export const PROFILE_SCHEMA = [
 
 - [ ] **Step 2: Write the failing test**
 
+**Correction (added after Task 8's implementation): the schema has 9 required fields across the biographic and mailing-address sections** (`familyName`, `givenName`, `dateOfBirth`, `gender`, `cityOfBirth`, `countryOfBirth`, `street`, `city`, `country`). A version of this test that only fills 2 of them would trip the required-field validation and never reach `onSave` at all — the "saves nested field values" test must fill every required field to actually exercise the save path, not the validation-block path. The implementer caught this while writing the test and fixed it; the corrected version is below.
+
 `src/features/people/ProfileEditor.test.jsx`:
 ```jsx
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -1432,7 +1434,14 @@ describe('ProfileEditor', () => {
     render(<ProfileEditor profile={{}} onSave={onSave} />);
 
     fireEvent.change(screen.getByLabelText('Family Name (Last Name)'), { target: { value: 'Gomez' } });
+    fireEvent.change(screen.getByLabelText('Given Name (First Name)'), { target: { value: 'Ana' } });
+    fireEvent.change(screen.getByLabelText('Date of Birth'), { target: { value: '1990-01-15' } });
+    fireEvent.change(screen.getByLabelText('Gender'), { target: { value: 'Female' } });
+    fireEvent.change(screen.getByLabelText('City/Town/Village of Birth'), { target: { value: 'Madrid' } });
+    fireEvent.change(screen.getByLabelText('Country of Birth'), { target: { value: 'Spain' } });
     fireEvent.change(screen.getByLabelText('Street Address'), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText('City or Town'), { target: { value: 'New York' } });
+    fireEvent.change(screen.getByLabelText('Country'), { target: { value: 'United States' } });
     fireEvent.click(screen.getByRole('button', { name: /save profile/i }));
 
     expect(onSave).toHaveBeenCalledWith(
