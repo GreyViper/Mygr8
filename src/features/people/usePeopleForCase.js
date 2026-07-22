@@ -31,5 +31,5 @@ export function usePeopleForCase(caseId) {
     await load();
   }
 
-  return { people, loading, addPerson, ROLES };
+  return { people, loading, addPerson, reload: load, ROLES };
 }

@@ -1,11 +1,9 @@
 import { useState } from 'react';
-import { usePeopleForCase } from './usePeopleForCase';
 import AddPersonForm from './AddPersonForm';
 import ProfileEditor from './ProfileEditor';
 import { supabase } from '../../lib/supabaseClient';
 
-export default function PersonList({ caseId }) {
-  const { people, loading, addPerson } = usePeopleForCase(caseId);
+export default function PersonList({ people, loading, addPerson, reload }) {
   const [editingId, setEditingId] = useState(null);
 
   if (loading) return null;
@@ -13,6 +11,7 @@ export default function PersonList({ caseId }) {
   async function handleSaveProfile(personId, updatedProfile) {
     await supabase.from('people').update({ profile: updatedProfile }).eq('id', personId);
     setEditingId(null);
+    await reload();
   }
 
   return (
