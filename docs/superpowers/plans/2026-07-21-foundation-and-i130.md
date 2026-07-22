@@ -2062,3 +2062,237 @@ git commit -m "test: end-to-end I-130 generation against the real USCIS PDF"
 **Placeholder scan:** the only bracketed placeholders remaining are `<edition>` in filenames/imports (Tasks 9, 10, 11) and field-name placeholders inside the Task 9 mapping JSON template — both are intentional, since the real values are discovered by executing Task 2's spike and Task 9's manual field-matching, not knowable in advance. Every other step has complete, runnable code.
 
 **Type consistency:** `resolveMapping(mappingConfig, caseContext)` and `fillPdf(pdfBytes, fieldValues)` signatures match across Tasks 3, 10, and 11. `usePeopleForCase` return shape (`{ id, display_name, role, profile }`) matches how Tasks 8 and 10 consume `people`. `PROFILE_SCHEMA` field `key` format (`section.fieldName`) matches the `path` values used in Task 9's mapping `source.path`.
+
+---
+
+### Task 12: Final-review fixes (asset serving, date formatting, generate error handling)
+
+**Context:** the final whole-branch review (after all 11 tasks passed their own task-scoped reviews) found that every task-level test either mocked `fetch` or bypassed it via `readFileSync`, so nothing had actually exercised the real browser `fetch` path — and it's broken. Two Critical/Important findings from that review are fixed here.
+
+**Files:**
+- Move: `assets/forms/i-130.pdf` → `public/forms/i-130.pdf`, `assets/forms/i-130-fields-report.txt` → `public/forms/i-130-fields-report.txt` (git mv, preserve history)
+- Modify: `src/features/forms/mappings/i130-2024-04.json`, `src/features/forms/mappings/i130-mapping.test.js` (path only, if needed), `src/features/forms/i130-e2e.test.js` (path only), `src/features/forms/engine/resolveMapping.js`, `resolveMapping.test.js`, `src/features/forms/FormReview.jsx`, `FormReview.test.jsx`
+
+**Interfaces:**
+- Modifies mapping config shape: adds `pdfUrl` (the browser-fetchable absolute path, e.g. `/forms/i-130.pdf`) alongside the existing `pdfAsset` (stays a repo-root-relative filesystem path for scripts/tests, now pointing at `public/forms/i-130.pdf`). `FormReview.jsx` fetches `mappingConfig.pdfUrl`, not `pdfAsset`.
+- Modifies `resolveMapping`: a mapping entry may now also carry `format: "date"`, which converts an ISO `YYYY-MM-DD` profile value to `MM/DD/YYYY` before it's written to the PDF (USCIS forms print dates in `mm/dd/yyyy`, and the profile's HTML `<input type="date">` always yields ISO).
+
+#### Fix 1: Serve the PDF asset correctly (Critical)
+
+**Problem:** `FormReview.jsx` does `fetch(mappingConfig.pdfAsset)` where `pdfAsset` is the repo-root-relative fs path `"assets/forms/i-130.pdf"`. There is no `public/` directory in this project, and Vite only serves `public/` (at dev and build time) or files pulled into the module graph via `import` — a bare `assets/` folder at the repo root is served by neither. The path also has no leading slash, so even if it were served, it would resolve relative to the current route (e.g. `/cases/assets/forms/i-130.pdf` from `/cases/:caseId`), not the site root. In the real running app, clicking "Generate" fetches an HTML 404 page and `fillPdf` fails trying to parse it as a PDF — this was never caught because every test either mocks `fetch` entirely or reads the file from disk directly, bypassing HTTP altogether.
+
+- [ ] **Step 1: Move the asset into `public/`**
+
+```bash
+mkdir -p public/forms
+git mv assets/forms/i-130.pdf public/forms/i-130.pdf
+git mv assets/forms/i-130-fields-report.txt public/forms/i-130-fields-report.txt
+```
+
+(Leave `assets/forms/i-485.pdf`, `i-765.pdf`, `i-864.pdf` where they are — those are for future fast-follow form plans and untouched by this fix. If `assets/forms/` ends up empty of tracked files, that's fine; it still holds those three untracked personal-archive PDFs.)
+
+- [ ] **Step 2: Update the mapping config**
+
+In `src/features/forms/mappings/i130-2024-04.json`, change:
+```json
+  "pdfAsset": "assets/forms/i-130.pdf",
+```
+to:
+```json
+  "pdfAsset": "public/forms/i-130.pdf",
+  "pdfUrl": "/forms/i-130.pdf",
+```
+
+- [ ] **Step 3: Update `FormReview.jsx` to fetch `pdfUrl`**
+
+Change the one line in `handleGenerate`:
+```js
+    const response = await fetch(mappingConfig.pdfUrl);
+```
+(was `fetch(mappingConfig.pdfAsset)`).
+
+- [ ] **Step 4: Update `FormReview.test.jsx`'s fixture**
+
+Add `pdfUrl: '/forms/i-130.pdf'` alongside the existing `pdfAsset` field in both `mappingConfig` fixtures in the test file (the mock `global.fetch` doesn't care about the exact value, but the fixture should reflect the real shape so the test doesn't silently drift from reality).
+
+- [ ] **Step 5: Update `i130-e2e.test.js`'s file read**
+
+Change:
+```js
+    const blankPdfBytes = readFileSync(new URL('../../../assets/forms/i-130.pdf', import.meta.url));
+```
+to:
+```js
+    const blankPdfBytes = readFileSync(new URL('../../../public/forms/i-130.pdf', import.meta.url));
+```
+
+- [ ] **Step 6: Check `i130-mapping.test.js` needs no change**
+
+Its `pdfPath = path.join(repoRoot, mappingConfig.pdfAsset)` logic works unchanged since `pdfAsset` is still a repo-root-relative fs path — it now just resolves to `public/forms/i-130.pdf` instead of `assets/forms/i-130.pdf`. Run it to confirm: `npx vitest run src/features/forms/mappings/i130-mapping.test.js` — expect PASS (3 tests), no code change needed here.
+
+- [ ] **Step 7: Verify the real fetch path works — not just that tests pass**
+
+This is the step the original tasks skipped. Start the dev server (`npm run dev`) and, in an actual browser (or the project's browser-preview tooling), navigate to a case, click "Generate I-130", and confirm a real filled PDF downloads — not an HTML error. This closes the gap the final review found: passing tests alone didn't prove this path worked.
+
+#### Fix 2: Format dates as `MM/DD/YYYY` before writing them to the PDF (Important)
+
+**Problem:** `ProfileEditor`'s `dateOfBirth` field is an HTML `<input type="date">`, which always yields ISO `YYYY-MM-DD`. That raw string is currently transcribed verbatim into the PDF's date fields, which print as `mm/dd/yyyy` on the real I-130. `1985-04-02` would print into a box formatted for `mm/dd/yyyy`, which is non-conforming on a real federal filing. The e2e test only asserted the value round-trips unchanged, so it passed without validating the *format* was actually correct for the destination field.
+
+- [ ] **Step 1: Write the failing test**
+
+Add to `src/features/forms/engine/resolveMapping.test.js` (inside the existing `describe` block):
+```js
+  it('formats an ISO date (YYYY-MM-DD) to MM/DD/YYYY when the entry has format: "date"', () => {
+    const mappingConfig = {
+      fields: [{ pdfField: 'Pt2Line8_DateofBirth', source: { role: 'petitioner', path: 'biographic.dateOfBirth' }, format: 'date' }],
+    };
+    const caseContext = { peopleByRole: { petitioner: { biographic: { dateOfBirth: '1985-04-02' } } } };
+
+    expect(resolveMapping(mappingConfig, caseContext)).toEqual({
+      Pt2Line8_DateofBirth: '04/02/1985',
+    });
+  });
+```
+
+Run: `npx vitest run src/features/forms/engine/resolveMapping.test.js` — expect FAIL (no `format` handling exists yet).
+
+- [ ] **Step 2: Implement the format handling in `resolveMapping.js`**
+
+```js
+import { getPath } from '../../../lib/pathUtils';
+
+export function resolveMapping(mappingConfig, caseContext) {
+  const values = {};
+  for (const entry of mappingConfig.fields) {
+    const person = caseContext.peopleByRole[entry.source.role];
+    const rawValue = person ? getPath(person, entry.source.path) : undefined;
+
+    if ('matchValue' in entry) {
+      values[entry.pdfField] = rawValue === entry.matchValue;
+    } else {
+      values[entry.pdfField] = applyFormat(rawValue, entry.format) ?? '';
+    }
+  }
+  return values;
+}
+
+function applyFormat(rawValue, format) {
+  if (format === 'date' && typeof rawValue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawValue)) {
+    const [year, month, day] = rawValue.split('-');
+    return `${month}/${day}/${year}`;
+  }
+  return rawValue;
+}
+```
+
+Run again — expect PASS (all `resolveMapping.test.js` tests, including the two pre-existing ones and this new one). Run the full suite once to confirm no regressions.
+
+- [ ] **Step 3: Add `"format": "date"` to every `dateOfBirth` entry in the real mapping**
+
+In `src/features/forms/mappings/i130-2024-04.json`, both the petitioner and beneficiary `biographic.dateOfBirth` entries need `"format": "date"` added:
+```json
+    { "pdfField": "form1[0].#subform[1].Pt2Line8_DateofBirth[0]", "source": { "role": "petitioner", "path": "biographic.dateOfBirth" }, "format": "date" },
+```
+```json
+    { "pdfField": "form1[0].#subform[4].Pt4Line9_DateOfBirth[0]", "source": { "role": "beneficiary", "path": "biographic.dateOfBirth" }, "format": "date" },
+```
+
+- [ ] **Step 4: Update `i130-e2e.test.js`'s expected assertion**
+
+The e2e test's assertion loop already does `expect(field.getText()).toBe(expected)` where `expected = values[entry.pdfField]` — since `values` now reflects the formatted date automatically (no hardcoded date string in the assertion itself), **no change to the assertion loop is needed**. Just re-run it: `npx vitest run src/features/forms/i130-e2e.test.js` — expect PASS, now actually asserting `04/02/1985`/`11/15/1990` (not the ISO strings) landed in the PDF's date fields. If you want extra confidence, log the resolved `values` for the two date fields once during a manual run and eyeball the format.
+
+- [ ] **Step 5: Run the full suite and commit**
+
+```bash
+npx vitest run
+git add public/forms src/features/forms/mappings/i130-2024-04.json src/features/forms/mappings/i130-mapping.test.js src/features/forms/i130-e2e.test.js src/features/forms/engine/resolveMapping.js src/features/forms/engine/resolveMapping.test.js src/features/forms/FormReview.jsx src/features/forms/FormReview.test.jsx
+git commit -m "fix: serve PDF asset correctly and format dates as MM/DD/YYYY
+
+Final whole-branch review found the real browser fetch path was broken
+(no public/ dir, relative path) -- every test either mocked fetch or read
+the file from disk directly, so nothing caught it. Moves the asset to
+public/forms/, adds a pdfUrl field to the mapping config for the browser
+fetch path (pdfAsset stays the fs path for scripts/tests). Also found ISO
+dates (YYYY-MM-DD, from the HTML date input) were being written verbatim
+into MM/DD/YYYY-formatted PDF date fields -- adds a format: \"date\" option
+to resolveMapping and applies it to both dateOfBirth mapping entries."
+```
+
+#### Fix 3: Error handling and in-flight guard on Generate (Important)
+
+**Problem:** `handleGenerate` has no try/catch and no loading/disabled state. Combined with Fix 1's bug, a failed fetch previously produced a silent, undebuggable failure — clicking Generate did nothing with no feedback. Even after Fix 1, a real network hiccup, a `fillPdf` error, or a Supabase insert failure should surface to the user rather than vanish as an unhandled promise rejection, and the button should not be clickable again mid-generation.
+
+- [ ] **Step 1: Add loading/error state and guard the fetch response**
+
+In `FormReview.jsx`, add state and wrap `handleGenerate`'s body:
+```jsx
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState('');
+
+  async function handleGenerate() {
+    setGenerating(true);
+    setGenerateError('');
+    try {
+      const response = await fetch(mappingConfig.pdfUrl);
+      if (!response.ok) {
+        throw new Error(`Could not load the blank PDF (status ${response.status})`);
+      }
+      const blankBytes = new Uint8Array(await response.arrayBuffer());
+      const filledBytes = await fillPdf(blankBytes, mergedValues);
+
+      const blob = new Blob([filledBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${mappingConfig.formType}.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+
+      await supabase.from('generated_forms').insert({
+        case_id: caseId,
+        form_type: mappingConfig.formType,
+        mapping_version: mappingConfig.edition,
+      });
+    } catch (err) {
+      setGenerateError(err.message);
+    } finally {
+      setGenerating(false);
+    }
+  }
+```
+
+- [ ] **Step 2: Disable the button while generating and show the error**
+
+```jsx
+      <button type="button" onClick={handleGenerate} disabled={generating}>
+        {generating ? 'Generating…' : `Generate ${mappingConfig.formType}`}
+      </button>
+      {generateError && <p role="alert">{generateError}</p>}
+```
+
+- [ ] **Step 3: Add a test for the failure path**
+
+Add to `FormReview.test.jsx`:
+```jsx
+  it('shows an error and re-enables the button if the PDF fetch fails', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+
+    render(<FormReview caseId="case-1" people={people} mappingConfig={mappingConfig} />);
+    fireEvent.click(screen.getByRole('button', { name: /generate/i }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /generate/i })).not.toBeDisabled();
+  });
+```
+(Reset `global.fetch` back to the success mock in a `beforeEach`/`afterEach` if this test runs alongside the existing ones and ordering matters — check the existing file's structure and adapt.)
+
+- [ ] **Step 4: Run and commit**
+
+```bash
+npx vitest run src/features/forms/FormReview.test.jsx
+npx vitest run
+git add src/features/forms/FormReview.jsx src/features/forms/FormReview.test.jsx
+git commit -m "fix: surface errors and prevent double-submit on Generate"
+```
+
+---
