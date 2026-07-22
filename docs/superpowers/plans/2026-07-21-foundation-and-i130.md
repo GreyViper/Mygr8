@@ -1024,10 +1024,19 @@ describe('CaseList', () => {
     fireEvent.change(screen.getByLabelText(/case name/i), { target: { value: 'New Case' } });
     fireEvent.click(screen.getByRole('button', { name: /create case/i }));
 
-    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith('cases'));
+    // Asserts the create actually reaches Supabase with the right payload AND
+    // that the UI reflects the new case — not just that `.from('cases')` was
+    // called (which would already be true from the initial list-load alone).
+    await waitFor(() => {
+      const insertMock = supabase.from.mock.results.find((r) => r.value.insert)?.value.insert;
+      expect(insertMock).toHaveBeenCalledWith({ owner_id: 'user-1', name: 'New Case' });
+    });
+    expect(await screen.findByText('New Case')).toBeInTheDocument();
   });
 });
 ```
+
+(Note: since the mock's `from()` returns a fresh object each call, asserting on a specific `insert` call requires finding the call that has an `insert` mock — the snippet above does this by scanning `supabase.from.mock.results`. If this proves awkward in practice, an equally valid alternative is restructuring the mock so `insert` is a single shared `vi.fn()` referenced by every `from()` call, then asserting on that shared reference directly — either approach is acceptable as long as the assertion would fail if `createCase` were gutted to a no-op.)
 
 - [ ] **Step 2: Run to verify it fails**
 
