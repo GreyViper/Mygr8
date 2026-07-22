@@ -1477,7 +1477,9 @@ import { getPath, setPath } from '../../lib/pathUtils';
 import { PROFILE_SCHEMA } from './profileSchema';
 
 export default function ProfileEditor({ profile, onSave }) {
-  const [draft, setDraft] = useState(profile);
+  // Guards against a null/undefined profile (e.g. an unset JSONB column) --
+  // without this, the first handleChange call throws inside setPath.
+  const [draft, setDraft] = useState(profile ?? {});
   const [error, setError] = useState('');
 
   function handleChange(key, value) {
