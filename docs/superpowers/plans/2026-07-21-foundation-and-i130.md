@@ -1600,15 +1600,71 @@ git commit -m "feat: schema-driven profile editor for people"
 ### Task 9: I-130 field mapping
 
 **Files:**
+- Modify: `src/features/forms/engine/resolveMapping.js`, `resolveMapping.test.js` (engine extension, see Step 1)
 - Create: `src/features/forms/mappings/i130-<edition>.json` (replace `<edition>` with the real edition, e.g. `i130-2025-03.json`, using the date noted in Task 2 Step 1)
 - Test: `src/features/forms/mappings/i130-mapping.test.js`
 
 **Interfaces:**
-- Produces: the mapping config file, `{ formType: 'I-130', edition: string, pdfAsset: string, fields: [{ pdfField: string, source: { role: string, path: string } }] }`. Consumed by Task 10 (`FormReview`) and Task 11 (E2E test).
+- Produces: the mapping config file, `{ formType: 'I-130', edition: string, pdfAsset: string, fields: [{ pdfField: string, source: { role: string, path: string }, matchValue?: string }] }`. Consumed by Task 10 (`FormReview`) and Task 11 (E2E test).
+- Modifies: `resolveMapping(mappingConfig, caseContext)` — when a field entry has a `matchValue` property, the resolved value is now `boolean` (`profileValue === matchValue`) instead of the raw profile value. Entries without `matchValue` behave exactly as before (backward compatible with Task 3's existing tests).
 
-- [ ] **Step 1: Author the mapping using the Task 2 field report**
+**Why the engine needs a small extension first:** `PROFILE_SCHEMA`'s `gender` field is a single `select` (`'Male'` / `'Female'`), but the real I-130 PDF represents gender as **two independent checkboxes** (`...Pt2Line9_Male[0]`, `...Pt2Line9_Female[0]`) — there is no single field to write a string into. This is a general pattern (radio-button-like choices implemented as parallel checkboxes) that will recur on every USCIS form, not just I-130, so it's worth fixing in the shared engine now rather than special-casing it in mapping JSON.
 
-Open `assets/forms/i-130-fields-report.txt` next to the actual I-130 PDF. For every field in `PROFILE_SCHEMA` (Task 8) that has a corresponding box on the I-130 for the **petitioner** role and for the **beneficiary** role, add one entry using the exact field name string from the report (case-sensitive, copy exactly — do not retype from memory).
+- [ ] **Step 1: Extend `resolveMapping` with `matchValue`, TDD**
+
+Add this test to `src/features/forms/engine/resolveMapping.test.js` (inside the existing `describe` block, alongside the two from Task 3):
+```js
+  it('resolves a matchValue entry to a boolean comparing against the profile value', () => {
+    const mappingConfig = {
+      fields: [
+        { pdfField: 'Pt2Line9_Male', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },
+        { pdfField: 'Pt2Line9_Female', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Female' },
+      ],
+    };
+    const caseContext = { peopleByRole: { petitioner: { biographic: { gender: 'Female' } } } };
+
+    expect(resolveMapping(mappingConfig, caseContext)).toEqual({
+      Pt2Line9_Male: false,
+      Pt2Line9_Female: true,
+    });
+  });
+```
+
+Run: `npx vitest run src/features/forms/engine/resolveMapping.test.js` — expect FAIL (new test doesn't match current behavior: currently resolves to `''`/the raw value, not a boolean).
+
+Update `resolveMapping.js`:
+```js
+import { getPath } from '../../../lib/pathUtils';
+
+export function resolveMapping(mappingConfig, caseContext) {
+  const values = {};
+  for (const entry of mappingConfig.fields) {
+    const person = caseContext.peopleByRole[entry.source.role];
+    const rawValue = person ? getPath(person, entry.source.path) : undefined;
+
+    if ('matchValue' in entry) {
+      values[entry.pdfField] = rawValue === entry.matchValue;
+    } else {
+      values[entry.pdfField] = rawValue ?? '';
+    }
+  }
+  return values;
+}
+```
+
+Run: `npx vitest run src/features/forms/engine/resolveMapping.test.js` — expect PASS (3 tests, the 2 original plus this one). Then run the full suite once to confirm no regression in `fillPdf.test.js` or anywhere else that consumes `resolveMapping`.
+
+Commit this engine change on its own before moving to Step 2:
+```bash
+git add src/features/forms/engine/resolveMapping.js src/features/forms/engine/resolveMapping.test.js
+git commit -m "feat: resolveMapping supports matchValue for checkbox-group fields"
+```
+
+- [ ] **Step 2: Author the mapping using the Task 2 field report**
+
+Open `assets/forms/i-130-fields-report.txt` next to the actual I-130 PDF. The field names are self-descriptive (`PtXLineY_Description`) and confirmed against the real report: **Part 2 (`Pt2Line*`) is "Information About You" — the petitioner** — and **Part 4 (`Pt4Line*`) is "Information About Beneficiary."** Petitioner's current legal name is `Pt2Line4a_FamilyName[0]`/`Pt2Line4b_GivenName[0]`/`Pt2Line4c_MiddleName[0]`; beneficiary's is `Pt4Line4a_FamilyName[0]`/`Pt4Line4b_GivenName[0]` (note: the report has a typo in the PDF itself, `P4Line5a_FamilyName` instead of `Pt4Line5a_FamilyName`, for beneficiary's "other names used" — not needed for this mapping, just don't be alarmed by it when scanning the report). The report contains many repeated/secondary occurrences of name and address fields (other names used, interpreter, preparer, additional-information continuation sheets) — **only map the primary "current legal name"/"current address" occurrence for each role**; mapping every repeated occurrence is out of scope (YAGNI) for this plan.
+
+For every field in `PROFILE_SCHEMA` (Task 8) that has a corresponding box for the **petitioner** role and for the **beneficiary** role, add one entry using the exact field name string from the report (case-sensitive, copy exactly — do not retype from memory). Use the new `matchValue` capability for `biographic.gender` (two entries per role, one per checkbox — search the report for `Pt2Line9_Male`/`Pt2Line9_Female` for petitioner and the equivalent `Pt4Line*` gender checkboxes for beneficiary, confirming the exact field names from the report rather than assuming the line number). Skip fields that don't have a corresponding entry in `PROFILE_SCHEMA` (e.g. the mailing address's Apt/Ste/Flr *type* checkboxes have no equivalent in our schema, which only has a single free-text `unit` field — map `unit` to the `...AptSteFlrNumber...` text field only, and leave the type-selector checkboxes unmapped).
 
 Create `src/features/forms/mappings/i130-<edition>.json` (replace `<edition>` throughout, including the filename):
 ```json
@@ -1619,15 +1675,17 @@ Create `src/features/forms/mappings/i130-<edition>.json` (replace `<edition>` th
   "fields": [
     { "pdfField": "<field name from report for petitioner family name>", "source": { "role": "petitioner", "path": "biographic.familyName" } },
     { "pdfField": "<field name from report for petitioner given name>", "source": { "role": "petitioner", "path": "biographic.givenName" } },
+    { "pdfField": "<field name from report for petitioner gender-male checkbox>", "source": { "role": "petitioner", "path": "biographic.gender" }, "matchValue": "Male" },
+    { "pdfField": "<field name from report for petitioner gender-female checkbox>", "source": { "role": "petitioner", "path": "biographic.gender" }, "matchValue": "Female" },
     { "pdfField": "<field name from report for beneficiary family name>", "source": { "role": "beneficiary", "path": "biographic.familyName" } },
     { "pdfField": "<field name from report for beneficiary given name>", "source": { "role": "beneficiary", "path": "biographic.givenName" } }
   ]
 }
 ```
 
-Continue adding entries for every matching field discovered in the report (date of birth, place of birth, mailing address, etc.) for both roles — the four above are the minimum to make Task 11's test meaningful; add as many as the report supports.
+Continue adding entries for every matching field discovered in the report (date of birth, place of birth, mailing address, etc.) for both roles — the six above are the minimum to make Task 11's test meaningful; add as many as the report supports.
 
-- [ ] **Step 2: Write the sanity test**
+- [ ] **Step 3: Write the sanity test**
 
 `src/features/forms/mappings/i130-mapping.test.js`:
 ```js
@@ -1647,14 +1705,14 @@ describe('I-130 mapping config', () => {
 });
 ```
 
-(Replace `<edition>` in the import path to match the actual filename from Step 1.)
+(Replace `<edition>` in the import path to match the actual filename from Step 2.)
 
-- [ ] **Step 3: Run to verify it passes**
+- [ ] **Step 4: Run to verify it passes**
 
 Run: `npx vitest run src/features/forms/mappings/i130-mapping.test.js`
 Expected: PASS (2 tests). If it fails, the mapping file is missing required roles or has a copy-paste duplicate — fix the JSON, not the test.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add src/features/forms/mappings
