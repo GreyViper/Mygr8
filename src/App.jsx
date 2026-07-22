@@ -3,6 +3,7 @@ import SignIn from './features/auth/SignIn';
 import SignUp from './features/auth/SignUp';
 import { ProtectedRoute } from './features/auth/ProtectedRoute';
 import CaseList from './features/cases/CaseList';
+import CaseDetail from './features/cases/CaseDetail';
 
 function App() {
   return (
@@ -15,6 +16,14 @@ function App() {
           element={
             <ProtectedRoute>
               <CaseList />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/cases/:caseId"
+          element={
+            <ProtectedRoute>
+              <CaseDetail />
             </ProtectedRoute>
           }
         />
