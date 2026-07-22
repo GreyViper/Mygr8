@@ -45,4 +45,15 @@ describe('resolveMapping', () => {
       Pt2Line9_Female: true,
     });
   });
+
+  it('formats an ISO date (YYYY-MM-DD) to MM/DD/YYYY when the entry has format: "date"', () => {
+    const mappingConfig = {
+      fields: [{ pdfField: 'Pt2Line8_DateofBirth', source: { role: 'petitioner', path: 'biographic.dateOfBirth' }, format: 'date' }],
+    };
+    const caseContext = { peopleByRole: { petitioner: { biographic: { dateOfBirth: '1985-04-02' } } } };
+
+    expect(resolveMapping(mappingConfig, caseContext)).toEqual({
+      Pt2Line8_DateofBirth: '04/02/1985',
+    });
+  });
 });

@@ -9,8 +9,16 @@ export function resolveMapping(mappingConfig, caseContext) {
     if ('matchValue' in entry) {
       values[entry.pdfField] = rawValue === entry.matchValue;
     } else {
-      values[entry.pdfField] = rawValue ?? '';
+      values[entry.pdfField] = applyFormat(rawValue, entry.format) ?? '';
     }
   }
   return values;
+}
+
+function applyFormat(rawValue, format) {
+  if (format === 'date' && typeof rawValue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawValue)) {
+    const [year, month, day] = rawValue.split('-');
+    return `${month}/${day}/${year}`;
+  }
+  return rawValue;
 }

@@ -23,6 +23,7 @@ const mappingConfig = {
   formType: 'I-130',
   edition: '2025-03',
   pdfAsset: '/assets/forms/i-130.pdf',
+  pdfUrl: '/forms/i-130.pdf',
   fields: [{ pdfField: 'PetitionerFamilyName', source: { role: 'petitioner', path: 'biographic.familyName' } }],
 };
 
@@ -32,6 +33,7 @@ const mappingConfigWithCheckbox = {
   formType: 'I-130',
   edition: '2025-03',
   pdfAsset: '/assets/forms/i-130.pdf',
+  pdfUrl: '/forms/i-130.pdf',
   fields: [
     { pdfField: 'PetitionerFamilyName', source: { role: 'petitioner', path: 'biographic.familyName' } },
     { pdfField: 'PetitionerIsMale', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },

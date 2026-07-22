@@ -21,7 +21,7 @@ export default function FormReview({ caseId, people, mappingConfig }) {
   const mergedValues = { ...resolvedValues, ...overrides };
 
   async function handleGenerate() {
-    const response = await fetch(mappingConfig.pdfAsset);
+    const response = await fetch(mappingConfig.pdfUrl);
     const blankBytes = new Uint8Array(await response.arrayBuffer());
     const filledBytes = await fillPdf(blankBytes, mergedValues);
 

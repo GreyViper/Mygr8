@@ -35,7 +35,7 @@ describe('I-130 end-to-end generation', () => {
     };
 
     const values = resolveMapping(mappingConfig, caseContext);
-    const blankPdfBytes = readFileSync(new URL('../../../assets/forms/i-130.pdf', import.meta.url));
+    const blankPdfBytes = readFileSync(new URL('../../../public/forms/i-130.pdf', import.meta.url));
     const filledBytes = await fillPdf(blankPdfBytes, values);
 
     const filledDoc = await PDFDocument.load(filledBytes);
