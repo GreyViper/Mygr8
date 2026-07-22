@@ -221,12 +221,13 @@ Expected: `Decrypted assets/forms/i-130.pdf in place (NNNNNN bytes).` with exit 
 
 `scripts/inspectPdfFields.mjs`:
 ```js
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { PDFDocument, PDFName } from 'pdf-lib';
 
 const filePath = process.argv[2];
-if (!filePath) {
-  console.error('Usage: node scripts/inspectPdfFields.mjs <path-to-pdf>');
+const outPath = process.argv[3];
+if (!filePath || !outPath) {
+  console.error('Usage: node scripts/inspectPdfFields.mjs <path-to-pdf> <output-report-path>');
   process.exit(1);
 }
 
@@ -234,25 +235,32 @@ const bytes = readFileSync(filePath);
 const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
 
 const acroForm = pdfDoc.catalog.lookup(PDFName.of('AcroForm'));
-const hasXfa = Boolean(acroForm && acroForm.has && acroForm.has(PDFName.of('XFA')));
-console.log('Has XFA entry on AcroForm:', hasXfa);
+const hasXfaBeforeGetForm = Boolean(acroForm && acroForm.has && acroForm.has(PDFName.of('XFA')));
 
 const form = pdfDoc.getForm();
 const fields = form.getFields();
-console.log(`Field count: ${fields.length}`);
-for (const field of fields) {
-  console.log(`${field.getName()}\t(${field.constructor.name})`);
-}
+
+const lines = [
+  `Has XFA entry on AcroForm (before getForm()): ${hasXfaBeforeGetForm}`,
+  `Field count: ${fields.length}`,
+  ...fields.map((field) => `${field.getName()}\t(${field.constructor.name})`),
+];
+const report = lines.join('\n') + '\n';
+
+writeFileSync(outPath, report);
+console.log(report);
 ```
+
+(Note: `writeFileSync` must be added to the `node:fs` import alongside `readFileSync`.)
 
 - [ ] **Step 5: Run the script against the decrypted PDF**
 
-Run: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf | tee assets/forms/i-130-fields-report.txt`
+Run: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf assets/forms/i-130-fields-report.txt`
 
-(On Windows PowerShell: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf | Tee-Object assets/forms/i-130-fields-report.txt`)
+The script writes the full report directly to the output file via `fs.writeFileSync` (not shell redirection/`tee`) — this avoids a real Node-on-Windows bug where piping a large burst of `console.log` output through `tee`/`Tee-Object` can truncate before the process exits. After running, open `assets/forms/i-130-fields-report.txt` and confirm the last line is a complete, well-formed field entry (not cut off mid-word) and the file has `Field count + 2` lines total (2 header lines + one per field).
 
 **Decision point:**
-- Expected result on the decrypted file: `Has XFA entry on AcroForm: false` (pdf-lib strips XFA on load, so by the time you query the catalog here it's already gone — this is normal) and `Field count: 450`. If you see a materially different field count (e.g. still 0, or an error), the decrypt step did not work — re-check Step 3's output, do not proceed.
+- Expected result on the decrypted file: `Has XFA entry on AcroForm (before getForm()): true` (this is normal — pdf-lib only strips XFA lazily, inside `getForm()`, not at `.load()` time, so the raw catalog still shows the entry at the point this script checks it) and `Field count: 450`. If you see a materially different field count (e.g. still 0, or an error), the decrypt step did not work — re-check Step 3's output, do not proceed.
 - If field count is a large number close to 450 — proceed to Task 3.
 - If field count is still near zero after decryption, **stop** — this means the file has a further issue beyond encryption; escalate rather than guessing at another fallback.
 
