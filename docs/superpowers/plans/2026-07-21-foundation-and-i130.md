@@ -452,6 +452,68 @@ describe('fillPdf', () => {
 });
 ```
 
+**Addendum (added after Task 3's review): dropdown and radio-group handling.** The task reviewer found that `pdf-lib`'s `PDFDropdown.select()` and `PDFRadioGroup.select()` behave differently for an option not in the field's fixed list — verified directly against `node_modules/pdf-lib/cjs/api/form/PDFDropdown.js` and `PDFRadioGroup.js`:
+- `PDFRadioGroup.select(option)` calls `assertIsOneOf(option, 'option', validOptions)` — **throws** for an invalid option.
+- `PDFDropdown.select(options)` checks `validOptions.includes(option)` and, if not found, calls `this.enableEditing()` and sets the value anyway as free text — it **never throws**.
+
+A single try/catch around `.select()` (as originally written) is therefore only a correct "leave unset if invalid" guard for radio groups. For dropdowns it would silently accept a mismatched value as edited free text instead of leaving the field unset. Since I-130 has dropdown-style fields (e.g. state/country pickers), this needs explicit handling, not just a try/catch.
+
+Extend `fillPdf.test.js` (before the closing `});` of the `describe` block, so it still runs together with the tests above) with dropdown and radio-group cases:
+
+```js
+  it('selects a valid dropdown option and leaves an invalid one unset', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([300, 300]);
+    const form = pdfDoc.getForm();
+
+    const validDropdown = form.createDropdown('applicant.state');
+    validDropdown.addOptions(['CA', 'NY', 'TX']);
+    validDropdown.addToPage(page, { x: 10, y: 190, width: 100, height: 20 });
+
+    const invalidDropdown = form.createDropdown('applicant.otherState');
+    invalidDropdown.addOptions(['CA', 'NY', 'TX']);
+    invalidDropdown.addToPage(page, { x: 10, y: 160, width: 100, height: 20 });
+
+    const pdfBytes = await pdfDoc.save();
+
+    const filled = await fillPdf(pdfBytes, {
+      'applicant.state': 'NY',
+      'applicant.otherState': 'ZZ', // not a valid option
+    });
+
+    const filledDoc = await PDFDocument.load(filled);
+    const filledForm = filledDoc.getForm();
+    expect(filledForm.getDropdown('applicant.state').getSelected()).toEqual(['NY']);
+    expect(filledForm.getDropdown('applicant.otherState').getSelected()).toEqual([]);
+  });
+
+  it('selects a valid radio option and leaves an invalid one unset', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([300, 300]);
+    const form = pdfDoc.getForm();
+
+    const validRadio = form.createRadioGroup('applicant.gender');
+    validRadio.addOptionToPage('Male', page, { x: 10, y: 130, width: 20, height: 20 });
+    validRadio.addOptionToPage('Female', page, { x: 40, y: 130, width: 20, height: 20 });
+
+    const invalidRadio = form.createRadioGroup('applicant.otherGender');
+    invalidRadio.addOptionToPage('Male', page, { x: 10, y: 100, width: 20, height: 20 });
+    invalidRadio.addOptionToPage('Female', page, { x: 40, y: 100, width: 20, height: 20 });
+
+    const pdfBytes = await pdfDoc.save();
+
+    const filled = await fillPdf(pdfBytes, {
+      'applicant.gender': 'Female',
+      'applicant.otherGender': 'Unknown', // not a valid option
+    });
+
+    const filledDoc = await PDFDocument.load(filled);
+    const filledForm = filledDoc.getForm();
+    expect(filledForm.getRadioGroup('applicant.gender').getSelected()).toBe('Female');
+    expect(filledForm.getRadioGroup('applicant.otherGender').getSelected()).toBeUndefined();
+  });
+```
+
 - [ ] **Step 10: Run to verify it fails**
 
 Run: `npx vitest run src/features/forms/engine/fillPdf.test.js`
@@ -476,15 +538,33 @@ export async function fillPdf(pdfBytes, fieldValues) {
       if (value) field.check();
       else field.uncheck();
     } else if (typeof field.select === 'function' && value) {
-      try {
-        field.select(String(value));
-      } catch {
-        // option not present on this field; leave unset
-      }
+      selectIfValidOption(field, String(value));
     }
   }
 
   return pdfDoc.save();
+}
+
+// PDFDropdown.select() silently accepts an option not in the field's list
+// (it enables free-text editing rather than throwing) — unlike
+// PDFRadioGroup.select(), which throws for an invalid option. Both field
+// types expose getOptions(), so checking membership explicitly before
+// calling select() gives the same "leave unset if invalid" behavior for
+// both, without depending on which one would or wouldn't throw. The
+// try/catch below is a defensive fallback for any select()-capable field
+// type that doesn't expose getOptions() (none of pdf-lib's current field
+// types omit it, but this keeps the function safe if that ever changes).
+function selectIfValidOption(field, value) {
+  if (typeof field.getOptions === 'function') {
+    if (!field.getOptions().includes(value)) return;
+    field.select(value);
+    return;
+  }
+  try {
+    field.select(value);
+  } catch {
+    // option not present on this field; leave unset
+  }
 }
 
 function safeGetField(form, name) {
@@ -499,7 +579,7 @@ function safeGetField(form, name) {
 - [ ] **Step 12: Run to verify it passes**
 
 Run: `npx vitest run src/features/forms/engine/fillPdf.test.js`
-Expected: PASS (2 tests)
+Expected: PASS (4 tests)
 
 - [ ] **Step 13: Commit**
 
