@@ -1859,6 +1859,77 @@ export default function FormReview({ caseId, people, mappingConfig }) {
 Run: `npx vitest run src/features/forms/FormReview.test.jsx`
 Expected: PASS (1 test)
 
+**Correction (added after Task 10's review): `matchValue` fields must render as real checkboxes, not text inputs.** `resolveMapping` returns a real `boolean` for any field with `matchValue` (Task 9's gender fields, and any future checkbox-pair field). The reference code above renders every field — booleans included — through a plain `<input value={...}>`, which the DOM coerces to the literal text `"true"`/`"false"`. If a user edits that text (e.g. types `"false"` intending to un-check it), `onChange` stores the **string** `"false"` as the override. `fillPdf.js`'s checkbox branch (`if (value) field.check(); else field.uncheck();`) treats any non-empty string as truthy — so typing `"false"` actually **checks** the box, the opposite of the user's intent, with no error. This is a silent data-correctness defect on a real federal immigration form and must be closed before this component is considered done, not deferred.
+
+**Fix: render `matchValue` fields as an actual `<input type="checkbox">`,** so the override can only ever be a real boolean (`e.target.checked`), never a string. Add a test proving the override path actually reaches `fillPdf` correctly for both a plain text field and a checkbox field (the original test never exercised the override path at all, which is why this bug shipped unnoticed).
+
+Add to `FormReview.test.jsx` (extend the existing `mappingConfig`/`people` fixtures and add a new test, keeping the original test intact):
+```jsx
+const mappingConfigWithCheckbox = {
+  formType: 'I-130',
+  edition: '2025-03',
+  pdfAsset: '/assets/forms/i-130.pdf',
+  fields: [
+    { pdfField: 'PetitionerFamilyName', source: { role: 'petitioner', path: 'biographic.familyName' } },
+    { pdfField: 'PetitionerIsMale', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },
+  ],
+};
+
+const peopleWithGender = [
+  { id: 'p1', role: 'petitioner', display_name: 'Ana Gomez', profile: { biographic: { familyName: 'Gomez', gender: 'Female' } } },
+];
+
+// (add inside the existing describe('FormReview', ...) block)
+it('renders a matchValue field as a checkbox and passes the overridden boolean to fillPdf', async () => {
+  const { fillPdf } = await import('./engine/fillPdf');
+  fillPdf.mockClear();
+
+  render(<FormReview caseId="case-1" people={peopleWithGender} mappingConfig={mappingConfigWithCheckbox} />);
+
+  const checkbox = screen.getByRole('checkbox');
+  expect(checkbox.checked).toBe(false); // resolved: gender is 'Female', matchValue is 'Male'
+
+  fireEvent.click(checkbox); // user overrides to checked/true
+  expect(checkbox.checked).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: /generate/i }));
+
+  await waitFor(() => expect(fillPdf).toHaveBeenCalled());
+  const [, valuesPassedToFillPdf] = fillPdf.mock.calls[0];
+  expect(valuesPassedToFillPdf.PetitionerIsMale).toBe(true); // real boolean, not the string "true"
+});
+```
+
+Update `FormReview.jsx`'s render to branch on whether the field has `matchValue`:
+```jsx
+      <table>
+        <tbody>
+          {mappingConfig.fields.map((field) => (
+            <tr key={field.pdfField}>
+              <td>{field.pdfField}</td>
+              <td>
+                {'matchValue' in field ? (
+                  <input
+                    type="checkbox"
+                    checked={Boolean(mergedValues[field.pdfField])}
+                    onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.checked }))}
+                  />
+                ) : (
+                  <input
+                    value={mergedValues[field.pdfField] ?? ''}
+                    onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.value }))}
+                  />
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+```
+(Only the `<table>`/`<tbody>` block changes — the rest of `FormReview.jsx`, including `handleGenerate`, stays as originally written.)
+
+Run: `npx vitest run src/features/forms/FormReview.test.jsx` — expect PASS (2 tests). Run the full suite once to confirm no regressions, then commit this fix as part of Task 10 (fold into the same commit if not yet committed, or as a `fix:` commit if Task 10 was already committed before this correction was written).
+
 - [ ] **Step 5: Wire `FormReview` into `CaseDetail.jsx`**
 
 ```jsx
