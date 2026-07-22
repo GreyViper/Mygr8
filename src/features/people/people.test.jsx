@@ -1,13 +1,15 @@
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
-import { supabase } from '../../lib/supabaseClient';
 import PersonList from './PersonList';
+
+const { peopleInsertMock, casePeopleInsertMock } = vi.hoisted(() => ({
+  peopleInsertMock: vi.fn().mockReturnThis(),
+  casePeopleInsertMock: vi.fn().mockResolvedValue({ error: null }),
+}));
 
 vi.mock('../../lib/supabaseClient', () => ({
   supabase: {
-    auth: {
-      getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }),
-    },
+    auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }) },
     from: vi.fn((table) => {
       if (table === 'case_people') {
         return {
@@ -16,11 +18,11 @@ vi.mock('../../lib/supabaseClient', () => ({
             data: [{ role: 'petitioner', people: { id: 'p1', display_name: 'Ana Gomez', profile: {} } }],
             error: null,
           }),
-          insert: vi.fn().mockResolvedValue({ error: null }),
+          insert: casePeopleInsertMock,
         };
       }
       return {
-        insert: vi.fn().mockReturnThis(),
+        insert: peopleInsertMock,
         select: vi.fn().mockReturnThis(),
         single: vi.fn().mockResolvedValue({ data: { id: 'p2' }, error: null }),
       };
@@ -38,6 +40,17 @@ describe('PersonList', () => {
     fireEvent.change(screen.getByLabelText(/role/i), { target: { value: 'beneficiary' } });
     fireEvent.click(screen.getByRole('button', { name: /add person/i }));
 
-    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith('people'));
+    await waitFor(() => {
+      expect(peopleInsertMock).toHaveBeenCalledWith({
+        owner_id: 'user-1',
+        display_name: 'Carlos Lopez',
+        profile: {},
+      });
+    });
+    expect(casePeopleInsertMock).toHaveBeenCalledWith({
+      case_id: 'case-1',
+      person_id: 'p2',
+      role: 'beneficiary',
+    });
   });
 });
