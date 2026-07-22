@@ -20,24 +20,38 @@ export default function FormReview({ caseId, people, mappingConfig }) {
   const [overrides, setOverrides] = useState({});
   const mergedValues = { ...resolvedValues, ...overrides };
 
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState('');
+
   async function handleGenerate() {
-    const response = await fetch(mappingConfig.pdfUrl);
-    const blankBytes = new Uint8Array(await response.arrayBuffer());
-    const filledBytes = await fillPdf(blankBytes, mergedValues);
+    setGenerating(true);
+    setGenerateError('');
+    try {
+      const response = await fetch(mappingConfig.pdfUrl);
+      if (!response.ok) {
+        throw new Error(`Could not load the blank PDF (status ${response.status})`);
+      }
+      const blankBytes = new Uint8Array(await response.arrayBuffer());
+      const filledBytes = await fillPdf(blankBytes, mergedValues);
 
-    const blob = new Blob([filledBytes], { type: 'application/pdf' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = `${mappingConfig.formType}.pdf`;
-    link.click();
-    URL.revokeObjectURL(url);
+      const blob = new Blob([filledBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${mappingConfig.formType}.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
 
-    await supabase.from('generated_forms').insert({
-      case_id: caseId,
-      form_type: mappingConfig.formType,
-      mapping_version: mappingConfig.edition,
-    });
+      await supabase.from('generated_forms').insert({
+        case_id: caseId,
+        form_type: mappingConfig.formType,
+        mapping_version: mappingConfig.edition,
+      });
+    } catch (err) {
+      setGenerateError(err.message);
+    } finally {
+      setGenerating(false);
+    }
   }
 
   return (
@@ -65,9 +79,10 @@ export default function FormReview({ caseId, people, mappingConfig }) {
           ))}
         </tbody>
       </table>
-      <button type="button" onClick={handleGenerate}>
-        Generate {mappingConfig.formType}
+      <button type="button" onClick={handleGenerate} disabled={generating}>
+        {generating ? 'Generating…' : `Generate ${mappingConfig.formType}`}
       </button>
+      {generateError && <p role="alert">{generateError}</p>}
     </div>
   );
 }

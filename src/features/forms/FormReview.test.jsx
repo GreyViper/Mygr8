@@ -13,11 +13,19 @@ vi.mock('./engine/fillPdf', () => ({
   fillPdf: vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3])),
 }));
 
-global.fetch = vi.fn().mockResolvedValue({
-  arrayBuffer: () => Promise.resolve(new Uint8Array([9, 9, 9]).buffer),
-});
+function mockFetchSuccess() {
+  global.fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    arrayBuffer: () => Promise.resolve(new Uint8Array([9, 9, 9]).buffer),
+  });
+}
+
 global.URL.createObjectURL = vi.fn().mockReturnValue('blob:mock');
 global.URL.revokeObjectURL = vi.fn();
+
+beforeEach(() => {
+  mockFetchSuccess();
+});
 
 const mappingConfig = {
   formType: 'I-130',
@@ -73,5 +81,15 @@ describe('FormReview', () => {
     await waitFor(() => expect(fillPdf).toHaveBeenCalled());
     const [, valuesPassedToFillPdf] = fillPdf.mock.calls[0];
     expect(valuesPassedToFillPdf.PetitionerIsMale).toBe(true); // real boolean, not the string "true"
+  });
+
+  it('shows an error and re-enables the button if the PDF fetch fails', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+
+    render(<FormReview caseId="case-1" people={people} mappingConfig={mappingConfig} />);
+    fireEvent.click(screen.getByRole('button', { name: /generate/i }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /generate/i })).not.toBeDisabled();
   });
 });
