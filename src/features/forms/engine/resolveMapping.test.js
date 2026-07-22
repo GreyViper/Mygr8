@@ -30,4 +30,19 @@ describe('resolveMapping', () => {
       Pt3Line1a_FamilyName: '',
     });
   });
+
+  it('resolves a matchValue entry to a boolean comparing against the profile value', () => {
+    const mappingConfig = {
+      fields: [
+        { pdfField: 'Pt2Line9_Male', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },
+        { pdfField: 'Pt2Line9_Female', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Female' },
+      ],
+    };
+    const caseContext = { peopleByRole: { petitioner: { biographic: { gender: 'Female' } } } };
+
+    expect(resolveMapping(mappingConfig, caseContext)).toEqual({
+      Pt2Line9_Male: false,
+      Pt2Line9_Female: true,
+    });
+  });
 });
