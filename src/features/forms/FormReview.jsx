@@ -48,10 +48,18 @@ export default function FormReview({ caseId, people, mappingConfig }) {
             <tr key={field.pdfField}>
               <td>{field.pdfField}</td>
               <td>
-                <input
-                  value={mergedValues[field.pdfField] ?? ''}
-                  onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.value }))}
-                />
+                {'matchValue' in field ? (
+                  <input
+                    type="checkbox"
+                    checked={Boolean(mergedValues[field.pdfField])}
+                    onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.checked }))}
+                  />
+                ) : (
+                  <input
+                    value={mergedValues[field.pdfField] ?? ''}
+                    onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.value }))}
+                  />
+                )}
               </td>
             </tr>
           ))}

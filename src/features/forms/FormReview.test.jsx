@@ -28,6 +28,20 @@ const mappingConfig = {
 
 const people = [{ id: 'p1', role: 'petitioner', display_name: 'Ana Gomez', profile: { biographic: { familyName: 'Gomez' } } }];
 
+const mappingConfigWithCheckbox = {
+  formType: 'I-130',
+  edition: '2025-03',
+  pdfAsset: '/assets/forms/i-130.pdf',
+  fields: [
+    { pdfField: 'PetitionerFamilyName', source: { role: 'petitioner', path: 'biographic.familyName' } },
+    { pdfField: 'PetitionerIsMale', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },
+  ],
+};
+
+const peopleWithGender = [
+  { id: 'p1', role: 'petitioner', display_name: 'Ana Gomez', profile: { biographic: { familyName: 'Gomez', gender: 'Female' } } },
+];
+
 describe('FormReview', () => {
   it('shows resolved field values and generates on click', async () => {
     render(<FormReview caseId="case-1" people={people} mappingConfig={mappingConfig} />);
@@ -38,5 +52,24 @@ describe('FormReview', () => {
     fireEvent.click(screen.getByRole('button', { name: /generate/i }));
 
     await waitFor(() => expect(supabase.from).toHaveBeenCalledWith('generated_forms'));
+  });
+
+  it('renders a matchValue field as a checkbox and passes the overridden boolean to fillPdf', async () => {
+    const { fillPdf } = await import('./engine/fillPdf');
+    fillPdf.mockClear();
+
+    render(<FormReview caseId="case-1" people={peopleWithGender} mappingConfig={mappingConfigWithCheckbox} />);
+
+    const checkbox = screen.getByRole('checkbox');
+    expect(checkbox.checked).toBe(false); // resolved: gender is 'Female', matchValue is 'Male'
+
+    fireEvent.click(checkbox); // user overrides to checked/true
+    expect(checkbox.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: /generate/i }));
+
+    await waitFor(() => expect(fillPdf).toHaveBeenCalled());
+    const [, valuesPassedToFillPdf] = fillPdf.mock.calls[0];
+    expect(valuesPassedToFillPdf.PetitionerIsMale).toBe(true); // real boolean, not the string "true"
   });
 });
