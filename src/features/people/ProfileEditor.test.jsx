@@ -35,4 +35,14 @@ describe('ProfileEditor', () => {
     expect(onSave).not.toHaveBeenCalled();
     expect(screen.getByText(/required/i)).toBeInTheDocument();
   });
+
+  it('does not crash when profile is null or undefined', () => {
+    const onSave = vi.fn();
+    render(<ProfileEditor profile={null} onSave={onSave} />);
+
+    expect(() => {
+      fireEvent.change(screen.getByLabelText('Family Name (Last Name)'), { target: { value: 'Gomez' } });
+    }).not.toThrow();
+    expect(screen.getByLabelText('Family Name (Last Name)').value).toBe('Gomez');
+  });
 });
