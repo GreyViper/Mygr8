@@ -27,7 +27,8 @@ export default function FormReview({ caseId, people, mappingConfig }) {
     setGenerating(true);
     setGenerateError('');
     try {
-      const response = await fetch(mappingConfig.pdfUrl);
+      const pdfUrl = import.meta.env.BASE_URL + mappingConfig.pdfUrl.replace(/^\//, '');
+      const response = await fetch(pdfUrl);
       if (!response.ok) {
         throw new Error(`Could not load the blank PDF (status ${response.status})`);
       }
