@@ -2,7 +2,7 @@ name: Deploy to GitHub Pages
 
 on:
   push:
-    branches: [foundation-i130]
+    branches: [master]
   workflow_dispatch:
 
 permissions:
