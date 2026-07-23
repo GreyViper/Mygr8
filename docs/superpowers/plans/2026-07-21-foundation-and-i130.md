@@ -12,9 +12,10 @@
 
 - Node.js 18+, npm as package manager.
 - `vite` ^5, `react`/`react-dom` ^18, `react-router-dom` ^6, `vitest` ^1, `@testing-library/react` ^14, `@testing-library/jest-dom` ^6, `@supabase/supabase-js` ^2, `pdf-lib` ^1.17.
+- `@neslinesli93/qpdf-wasm` ^0.3 as a **devDependency only** (asset-prep step, not shipped in the runtime bundle) — added mid-plan after Task 2's spike found the real I-130 PDF is encrypted (see Task 2 for details and rationale). ISC license wrapping Apache-2.0 `qpdf`; do not substitute `mupdf` for this purpose — it was evaluated and rejected for the runtime library specifically because it's AGPL-3.0, a licensing risk for a commercial product.
 - Supabase CLI must be installed and available as `supabase` on PATH for Task 4 (RLS testing requires `supabase start` running a local stack).
 - Per the design spec: **pure data transcription only** — no eligibility logic, no e-filing, no document upload in this plan.
-- USCIS PDFs are U.S. government works (not copyrighted), so the downloaded blank form is committed to the repo as a build asset.
+- USCIS PDFs are U.S. government works (not copyrighted), so the downloaded blank form is committed to the repo as a build asset. The committed asset is the **decrypted** version (see Task 2) — `pdf-lib` cannot read the original encrypted download at all.
 - All new source files use `.jsx` for files containing JSX, `.js` for plain modules.
 
 ---
@@ -159,27 +160,74 @@ git commit -m "chore: scaffold Vite/React app with Vitest"
 ### Task 2: Verification spike — I-130 PDF field inspection
 
 **Files:**
+- Create: `scripts/decryptPdf.mjs`
 - Create: `scripts/inspectPdfFields.mjs`
-- Create (downloaded manually): `assets/forms/i-130.pdf`
-- Create (script output, saved manually): `assets/forms/i-130-fields-report.txt`
+- Create (downloaded manually, then overwritten with the decrypted version by Step 2): `assets/forms/i-130.pdf`
+- Create (script output): `assets/forms/i-130-fields-report.txt`
+- Modify: `package.json` (add `@neslinesli93/qpdf-wasm` devDependency)
 
 **Interfaces:**
 - Produces: `assets/forms/i-130-fields-report.txt`, a plain-text list of every AcroForm field name + type found on the real I-130 PDF. Task 9 consumes this to author the field mapping.
+- Produces: `assets/forms/i-130.pdf` as the **decrypted** PDF (the committed asset is not the raw USCIS download — see Step 2).
+
+**Why a decrypt step exists:** an earlier run of this task found the raw USCIS download is encrypted (standard PDF encryption, empty user password — opens fine in any PDF reader/browser, but `pdf-lib` has no decryption support at all; its `ignoreEncryption` option only suppresses the load-time error, it does not decrypt anything, so every field lookup silently returns nothing). This was verified directly: loading the raw file with `pdf-lib` throws `"Input document to PDFDocument.load is encrypted"` without `ignoreEncryption`, and returns 0 fields with it. `mupdf` was evaluated as a fix (it reads the file correctly, all 450 real AcroForm fields, hybrid-XFA field names like `form1[0].#subform[0].Pt2Line4a_FamilyName[0]`) but is **AGPL-3.0 licensed** and was rejected as the runtime library for that reason. The chosen fix decrypts the PDF once, as a build-time asset-prep step, using `qpdf` (Apache-2.0) via the `@neslinesli93/qpdf-wasm` WASM wrapper (ISC license) — a devDependency only, never shipped in the app's runtime bundle. Once decrypted, `pdf-lib` reads it with zero errors and finds all 450 fields (it also automatically strips the file's residual XFA data, which is expected and fine — this plan only needs the AcroForm fields, per the design spec's pure-transcription scope).
 
 - [ ] **Step 1: Download the current I-130 PDF**
 
-Go to `https://www.uscis.gov/i-130` in a browser, download the current edition's fillable PDF, save it as `assets/forms/i-130.pdf` in this repo. Note the edition date printed on the form (footer, format `MM/DD/YY`) — you'll need it in later tasks.
+Go to `https://www.uscis.gov/i-130` in a browser, download the current edition's fillable PDF (in the "Forms and Document Downloads" section, the `i-130.pdf` link), save it as `assets/forms/i-130.pdf` in this repo. Note the edition date printed on the form (footer, format `MM/DD/YY`) — you'll need it in later tasks. (As of this writing the edition date is `04/01/24`; confirm against your own download rather than assuming this is still current.)
 
-- [ ] **Step 2: Write the field-inspection script**
+- [ ] **Step 2: Add the qpdf-wasm devDependency and write the decrypt script**
 
-`scripts/inspectPdfFields.mjs`:
+Run:
+```bash
+npm install --save-dev @neslinesli93/qpdf-wasm
+```
+
+`scripts/decryptPdf.mjs`:
 ```js
-import { readFileSync } from 'node:fs';
-import { PDFDocument, PDFName } from 'pdf-lib';
+import createModule from '@neslinesli93/qpdf-wasm';
+import { readFileSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 
 const filePath = process.argv[2];
 if (!filePath) {
-  console.error('Usage: node scripts/inspectPdfFields.mjs <path-to-pdf>');
+  console.error('Usage: node scripts/decryptPdf.mjs <path-to-pdf>');
+  process.exit(1);
+}
+
+const wasmPath = path.resolve('node_modules/@neslinesli93/qpdf-wasm/dist/qpdf.wasm');
+const qpdf = await createModule({ locateFile: () => wasmPath });
+
+const inputBytes = readFileSync(filePath);
+qpdf.FS.writeFile('/input.pdf', new Uint8Array(inputBytes));
+
+const exitCode = qpdf.callMain(['--decrypt', '/input.pdf', '/output.pdf']);
+if (exitCode !== 0) {
+  console.error(`qpdf exited with code ${exitCode}`);
+  process.exit(1);
+}
+
+const outputBytes = qpdf.FS.readFile('/output.pdf');
+writeFileSync(filePath, Buffer.from(outputBytes));
+console.log(`Decrypted ${filePath} in place (${outputBytes.length} bytes).`);
+```
+
+- [ ] **Step 3: Run the decrypt script against the downloaded PDF**
+
+Run: `node scripts/decryptPdf.mjs assets/forms/i-130.pdf`
+Expected: `Decrypted assets/forms/i-130.pdf in place (NNNNNN bytes).` with exit code 0. This overwrites the file at that path with the decrypted version — the encrypted original is not kept (it's a straight re-download from USCIS if ever needed again, not meaningfully different data).
+
+- [ ] **Step 4: Write the field-inspection script**
+
+`scripts/inspectPdfFields.mjs`:
+```js
+import { readFileSync, writeFileSync } from 'node:fs';
+import { PDFDocument, PDFName } from 'pdf-lib';
+
+const filePath = process.argv[2];
+const outPath = process.argv[3];
+if (!filePath || !outPath) {
+  console.error('Usage: node scripts/inspectPdfFields.mjs <path-to-pdf> <output-report-path>');
   process.exit(1);
 }
 
@@ -187,32 +235,40 @@ const bytes = readFileSync(filePath);
 const pdfDoc = await PDFDocument.load(bytes, { ignoreEncryption: true });
 
 const acroForm = pdfDoc.catalog.lookup(PDFName.of('AcroForm'));
-const hasXfa = Boolean(acroForm && acroForm.has && acroForm.has(PDFName.of('XFA')));
-console.log('Has XFA entry on AcroForm:', hasXfa);
+const hasXfaBeforeGetForm = Boolean(acroForm && acroForm.has && acroForm.has(PDFName.of('XFA')));
 
 const form = pdfDoc.getForm();
 const fields = form.getFields();
-console.log(`Field count: ${fields.length}`);
-for (const field of fields) {
-  console.log(`${field.getName()}\t(${field.constructor.name})`);
-}
+
+const lines = [
+  `Has XFA entry on AcroForm (before getForm()): ${hasXfaBeforeGetForm}`,
+  `Field count: ${fields.length}`,
+  ...fields.map((field) => `${field.getName()}\t(${field.constructor.name})`),
+];
+const report = lines.join('\n') + '\n';
+
+writeFileSync(outPath, report);
+console.log(report);
 ```
 
-- [ ] **Step 3: Run the script against the real PDF**
+(Note: `writeFileSync` must be added to the `node:fs` import alongside `readFileSync`.)
 
-Run: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf | tee assets/forms/i-130-fields-report.txt`
+- [ ] **Step 5: Run the script against the decrypted PDF**
 
-(On Windows PowerShell: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf | Tee-Object assets/forms/i-130-fields-report.txt`)
+Run: `node scripts/inspectPdfFields.mjs assets/forms/i-130.pdf assets/forms/i-130-fields-report.txt`
+
+The script writes the full report directly to the output file via `fs.writeFileSync` (not shell redirection/`tee`) — this avoids a real Node-on-Windows bug where piping a large burst of `console.log` output through `tee`/`Tee-Object` can truncate before the process exits. After running, open `assets/forms/i-130-fields-report.txt` and confirm the last line is a complete, well-formed field entry (not cut off mid-word) and the file has `Field count + 2` lines total (2 header lines + one per field).
 
 **Decision point:**
-- If `Has XFA entry on AcroForm` is `false` and `Field count` is more than a handful (I-130 has many fields across its parts) — proceed to Task 3.
-- If `Has XFA entry` is `true`, or field count is near zero, **stop**. This is outside this plan's assumptions; consult the coordinate-based-text fallback noted in the design spec (`docs/superpowers/specs/2026-07-21-immigration-form-prefill-design.md`, Risks section) before continuing with Tasks 9-11.
+- Expected result on the decrypted file: `Has XFA entry on AcroForm (before getForm()): true` (this is normal — pdf-lib only strips XFA lazily, inside `getForm()`, not at `.load()` time, so the raw catalog still shows the entry at the point this script checks it) and `Field count: 450`. If you see a materially different field count (e.g. still 0, or an error), the decrypt step did not work — re-check Step 3's output, do not proceed.
+- If field count is a large number close to 450 — proceed to Task 3.
+- If field count is still near zero after decryption, **stop** — this means the file has a further issue beyond encryption; escalate rather than guessing at another fallback.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 6: Commit**
 
 ```bash
-git add scripts/inspectPdfFields.mjs assets/forms/i-130.pdf assets/forms/i-130-fields-report.txt
-git commit -m "spike: verify I-130 PDF uses standard AcroForm fields, capture field report"
+git add package.json package-lock.json scripts/decryptPdf.mjs scripts/inspectPdfFields.mjs assets/forms/i-130.pdf assets/forms/i-130-fields-report.txt
+git commit -m "spike: decrypt I-130 PDF, verify standard AcroForm fields, capture field report"
 ```
 
 ---
@@ -396,6 +452,68 @@ describe('fillPdf', () => {
 });
 ```
 
+**Addendum (added after Task 3's review): dropdown and radio-group handling.** The task reviewer found that `pdf-lib`'s `PDFDropdown.select()` and `PDFRadioGroup.select()` behave differently for an option not in the field's fixed list — verified directly against `node_modules/pdf-lib/cjs/api/form/PDFDropdown.js` and `PDFRadioGroup.js`:
+- `PDFRadioGroup.select(option)` calls `assertIsOneOf(option, 'option', validOptions)` — **throws** for an invalid option.
+- `PDFDropdown.select(options)` checks `validOptions.includes(option)` and, if not found, calls `this.enableEditing()` and sets the value anyway as free text — it **never throws**.
+
+A single try/catch around `.select()` (as originally written) is therefore only a correct "leave unset if invalid" guard for radio groups. For dropdowns it would silently accept a mismatched value as edited free text instead of leaving the field unset. Since I-130 has dropdown-style fields (e.g. state/country pickers), this needs explicit handling, not just a try/catch.
+
+Extend `fillPdf.test.js` (before the closing `});` of the `describe` block, so it still runs together with the tests above) with dropdown and radio-group cases:
+
+```js
+  it('selects a valid dropdown option and leaves an invalid one unset', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([300, 300]);
+    const form = pdfDoc.getForm();
+
+    const validDropdown = form.createDropdown('applicant.state');
+    validDropdown.addOptions(['CA', 'NY', 'TX']);
+    validDropdown.addToPage(page, { x: 10, y: 190, width: 100, height: 20 });
+
+    const invalidDropdown = form.createDropdown('applicant.otherState');
+    invalidDropdown.addOptions(['CA', 'NY', 'TX']);
+    invalidDropdown.addToPage(page, { x: 10, y: 160, width: 100, height: 20 });
+
+    const pdfBytes = await pdfDoc.save();
+
+    const filled = await fillPdf(pdfBytes, {
+      'applicant.state': 'NY',
+      'applicant.otherState': 'ZZ', // not a valid option
+    });
+
+    const filledDoc = await PDFDocument.load(filled);
+    const filledForm = filledDoc.getForm();
+    expect(filledForm.getDropdown('applicant.state').getSelected()).toEqual(['NY']);
+    expect(filledForm.getDropdown('applicant.otherState').getSelected()).toEqual([]);
+  });
+
+  it('selects a valid radio option and leaves an invalid one unset', async () => {
+    const pdfDoc = await PDFDocument.create();
+    const page = pdfDoc.addPage([300, 300]);
+    const form = pdfDoc.getForm();
+
+    const validRadio = form.createRadioGroup('applicant.gender');
+    validRadio.addOptionToPage('Male', page, { x: 10, y: 130, width: 20, height: 20 });
+    validRadio.addOptionToPage('Female', page, { x: 40, y: 130, width: 20, height: 20 });
+
+    const invalidRadio = form.createRadioGroup('applicant.otherGender');
+    invalidRadio.addOptionToPage('Male', page, { x: 10, y: 100, width: 20, height: 20 });
+    invalidRadio.addOptionToPage('Female', page, { x: 40, y: 100, width: 20, height: 20 });
+
+    const pdfBytes = await pdfDoc.save();
+
+    const filled = await fillPdf(pdfBytes, {
+      'applicant.gender': 'Female',
+      'applicant.otherGender': 'Unknown', // not a valid option
+    });
+
+    const filledDoc = await PDFDocument.load(filled);
+    const filledForm = filledDoc.getForm();
+    expect(filledForm.getRadioGroup('applicant.gender').getSelected()).toBe('Female');
+    expect(filledForm.getRadioGroup('applicant.otherGender').getSelected()).toBeUndefined();
+  });
+```
+
 - [ ] **Step 10: Run to verify it fails**
 
 Run: `npx vitest run src/features/forms/engine/fillPdf.test.js`
@@ -420,15 +538,33 @@ export async function fillPdf(pdfBytes, fieldValues) {
       if (value) field.check();
       else field.uncheck();
     } else if (typeof field.select === 'function' && value) {
-      try {
-        field.select(String(value));
-      } catch {
-        // option not present on this field; leave unset
-      }
+      selectIfValidOption(field, String(value));
     }
   }
 
   return pdfDoc.save();
+}
+
+// PDFDropdown.select() silently accepts an option not in the field's list
+// (it enables free-text editing rather than throwing) — unlike
+// PDFRadioGroup.select(), which throws for an invalid option. Both field
+// types expose getOptions(), so checking membership explicitly before
+// calling select() gives the same "leave unset if invalid" behavior for
+// both, without depending on which one would or wouldn't throw. The
+// try/catch below is a defensive fallback for any select()-capable field
+// type that doesn't expose getOptions() (none of pdf-lib's current field
+// types omit it, but this keeps the function safe if that ever changes).
+function selectIfValidOption(field, value) {
+  if (typeof field.getOptions === 'function') {
+    if (!field.getOptions().includes(value)) return;
+    field.select(value);
+    return;
+  }
+  try {
+    field.select(value);
+  } catch {
+    // option not present on this field; leave unset
+  }
 }
 
 function safeGetField(form, name) {
@@ -443,7 +579,7 @@ function safeGetField(form, name) {
 - [ ] **Step 12: Run to verify it passes**
 
 Run: `npx vitest run src/features/forms/engine/fillPdf.test.js`
-Expected: PASS (2 tests)
+Expected: PASS (4 tests)
 
 - [ ] **Step 13: Commit**
 
@@ -888,10 +1024,19 @@ describe('CaseList', () => {
     fireEvent.change(screen.getByLabelText(/case name/i), { target: { value: 'New Case' } });
     fireEvent.click(screen.getByRole('button', { name: /create case/i }));
 
-    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith('cases'));
+    // Asserts the create actually reaches Supabase with the right payload AND
+    // that the UI reflects the new case — not just that `.from('cases')` was
+    // called (which would already be true from the initial list-load alone).
+    await waitFor(() => {
+      const insertMock = supabase.from.mock.results.find((r) => r.value.insert)?.value.insert;
+      expect(insertMock).toHaveBeenCalledWith({ owner_id: 'user-1', name: 'New Case' });
+    });
+    expect(await screen.findByText('New Case')).toBeInTheDocument();
   });
 });
 ```
+
+(Note: since the mock's `from()` returns a fresh object each call, asserting on a specific `insert` call requires finding the call that has an `insert` mock — the snippet above does this by scanning `supabase.from.mock.results`. If this proves awkward in practice, an equally valid alternative is restructuring the mock so `insert` is a single shared `vi.fn()` referenced by every `from()` call, then asserting on that shared reference directly — either approach is acceptable as long as the assertion would fail if `createCase` were gutted to a no-op.)
 
 - [ ] **Step 2: Run to verify it fails**
 
@@ -1022,15 +1167,22 @@ git commit -m "feat: case list and case detail routing"
 
 - [ ] **Step 1: Write the failing test**
 
+**Addendum (added after Task 7's review): the original version of this test only asserted `supabase.from` was called with `'people'`, which does have real discriminating power (the initial list-load never touches the `'people'` table, only `'case_people'`), but it doesn't verify the actual insert payloads or that adding a person used the right role/display name. Following the same pattern used to fix an analogous gap in Task 6, this version asserts on shared, named insert mocks so a broken (or gutted) `addPerson` would fail the test even though the table-name check alone would not have caught it.**
+
 `src/features/people/people.test.jsx`:
 ```jsx
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { vi } from 'vitest';
-import { supabase } from '../../lib/supabaseClient';
 import PersonList from './PersonList';
+
+const { peopleInsertMock, casePeopleInsertMock } = vi.hoisted(() => ({
+  peopleInsertMock: vi.fn().mockReturnThis(),
+  casePeopleInsertMock: vi.fn().mockResolvedValue({ error: null }),
+}));
 
 vi.mock('../../lib/supabaseClient', () => ({
   supabase: {
+    auth: { getUser: vi.fn().mockResolvedValue({ data: { user: { id: 'user-1' } } }) },
     from: vi.fn((table) => {
       if (table === 'case_people') {
         return {
@@ -1039,11 +1191,11 @@ vi.mock('../../lib/supabaseClient', () => ({
             data: [{ role: 'petitioner', people: { id: 'p1', display_name: 'Ana Gomez', profile: {} } }],
             error: null,
           }),
-          insert: vi.fn().mockResolvedValue({ error: null }),
+          insert: casePeopleInsertMock,
         };
       }
       return {
-        insert: vi.fn().mockReturnThis(),
+        insert: peopleInsertMock,
         select: vi.fn().mockReturnThis(),
         single: vi.fn().mockResolvedValue({ data: { id: 'p2' }, error: null }),
       };
@@ -1061,7 +1213,18 @@ describe('PersonList', () => {
     fireEvent.change(screen.getByLabelText(/role/i), { target: { value: 'beneficiary' } });
     fireEvent.click(screen.getByRole('button', { name: /add person/i }));
 
-    await waitFor(() => expect(supabase.from).toHaveBeenCalledWith('people'));
+    await waitFor(() => {
+      expect(peopleInsertMock).toHaveBeenCalledWith({
+        owner_id: 'user-1',
+        display_name: 'Carlos Lopez',
+        profile: {},
+      });
+    });
+    expect(casePeopleInsertMock).toHaveBeenCalledWith({
+      case_id: 'case-1',
+      person_id: 'p2',
+      role: 'beneficiary',
+    });
   });
 });
 ```
@@ -1257,6 +1420,8 @@ export const PROFILE_SCHEMA = [
 
 - [ ] **Step 2: Write the failing test**
 
+**Correction (added after Task 8's implementation): the schema has 9 required fields across the biographic and mailing-address sections** (`familyName`, `givenName`, `dateOfBirth`, `gender`, `cityOfBirth`, `countryOfBirth`, `street`, `city`, `country`). A version of this test that only fills 2 of them would trip the required-field validation and never reach `onSave` at all — the "saves nested field values" test must fill every required field to actually exercise the save path, not the validation-block path. The implementer caught this while writing the test and fixed it; the corrected version is below.
+
 `src/features/people/ProfileEditor.test.jsx`:
 ```jsx
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -1269,7 +1434,14 @@ describe('ProfileEditor', () => {
     render(<ProfileEditor profile={{}} onSave={onSave} />);
 
     fireEvent.change(screen.getByLabelText('Family Name (Last Name)'), { target: { value: 'Gomez' } });
+    fireEvent.change(screen.getByLabelText('Given Name (First Name)'), { target: { value: 'Ana' } });
+    fireEvent.change(screen.getByLabelText('Date of Birth'), { target: { value: '1990-01-15' } });
+    fireEvent.change(screen.getByLabelText('Gender'), { target: { value: 'Female' } });
+    fireEvent.change(screen.getByLabelText('City/Town/Village of Birth'), { target: { value: 'Madrid' } });
+    fireEvent.change(screen.getByLabelText('Country of Birth'), { target: { value: 'Spain' } });
     fireEvent.change(screen.getByLabelText('Street Address'), { target: { value: '123 Main St' } });
+    fireEvent.change(screen.getByLabelText('City or Town'), { target: { value: 'New York' } });
+    fireEvent.change(screen.getByLabelText('Country'), { target: { value: 'United States' } });
     fireEvent.click(screen.getByRole('button', { name: /save profile/i }));
 
     expect(onSave).toHaveBeenCalledWith(
@@ -1305,7 +1477,9 @@ import { getPath, setPath } from '../../lib/pathUtils';
 import { PROFILE_SCHEMA } from './profileSchema';
 
 export default function ProfileEditor({ profile, onSave }) {
-  const [draft, setDraft] = useState(profile);
+  // Guards against a null/undefined profile (e.g. an unset JSONB column) --
+  // without this, the first handleChange call throws inside setPath.
+  const [draft, setDraft] = useState(profile ?? {});
   const [error, setError] = useState('');
 
   function handleChange(key, value) {
@@ -1426,15 +1600,71 @@ git commit -m "feat: schema-driven profile editor for people"
 ### Task 9: I-130 field mapping
 
 **Files:**
+- Modify: `src/features/forms/engine/resolveMapping.js`, `resolveMapping.test.js` (engine extension, see Step 1)
 - Create: `src/features/forms/mappings/i130-<edition>.json` (replace `<edition>` with the real edition, e.g. `i130-2025-03.json`, using the date noted in Task 2 Step 1)
 - Test: `src/features/forms/mappings/i130-mapping.test.js`
 
 **Interfaces:**
-- Produces: the mapping config file, `{ formType: 'I-130', edition: string, pdfAsset: string, fields: [{ pdfField: string, source: { role: string, path: string } }] }`. Consumed by Task 10 (`FormReview`) and Task 11 (E2E test).
+- Produces: the mapping config file, `{ formType: 'I-130', edition: string, pdfAsset: string, fields: [{ pdfField: string, source: { role: string, path: string }, matchValue?: string }] }`. Consumed by Task 10 (`FormReview`) and Task 11 (E2E test).
+- Modifies: `resolveMapping(mappingConfig, caseContext)` — when a field entry has a `matchValue` property, the resolved value is now `boolean` (`profileValue === matchValue`) instead of the raw profile value. Entries without `matchValue` behave exactly as before (backward compatible with Task 3's existing tests).
 
-- [ ] **Step 1: Author the mapping using the Task 2 field report**
+**Why the engine needs a small extension first:** `PROFILE_SCHEMA`'s `gender` field is a single `select` (`'Male'` / `'Female'`), but the real I-130 PDF represents gender as **two independent checkboxes** (`...Pt2Line9_Male[0]`, `...Pt2Line9_Female[0]`) — there is no single field to write a string into. This is a general pattern (radio-button-like choices implemented as parallel checkboxes) that will recur on every USCIS form, not just I-130, so it's worth fixing in the shared engine now rather than special-casing it in mapping JSON.
 
-Open `assets/forms/i-130-fields-report.txt` next to the actual I-130 PDF. For every field in `PROFILE_SCHEMA` (Task 8) that has a corresponding box on the I-130 for the **petitioner** role and for the **beneficiary** role, add one entry using the exact field name string from the report (case-sensitive, copy exactly — do not retype from memory).
+- [ ] **Step 1: Extend `resolveMapping` with `matchValue`, TDD**
+
+Add this test to `src/features/forms/engine/resolveMapping.test.js` (inside the existing `describe` block, alongside the two from Task 3):
+```js
+  it('resolves a matchValue entry to a boolean comparing against the profile value', () => {
+    const mappingConfig = {
+      fields: [
+        { pdfField: 'Pt2Line9_Male', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },
+        { pdfField: 'Pt2Line9_Female', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Female' },
+      ],
+    };
+    const caseContext = { peopleByRole: { petitioner: { biographic: { gender: 'Female' } } } };
+
+    expect(resolveMapping(mappingConfig, caseContext)).toEqual({
+      Pt2Line9_Male: false,
+      Pt2Line9_Female: true,
+    });
+  });
+```
+
+Run: `npx vitest run src/features/forms/engine/resolveMapping.test.js` — expect FAIL (new test doesn't match current behavior: currently resolves to `''`/the raw value, not a boolean).
+
+Update `resolveMapping.js`:
+```js
+import { getPath } from '../../../lib/pathUtils';
+
+export function resolveMapping(mappingConfig, caseContext) {
+  const values = {};
+  for (const entry of mappingConfig.fields) {
+    const person = caseContext.peopleByRole[entry.source.role];
+    const rawValue = person ? getPath(person, entry.source.path) : undefined;
+
+    if ('matchValue' in entry) {
+      values[entry.pdfField] = rawValue === entry.matchValue;
+    } else {
+      values[entry.pdfField] = rawValue ?? '';
+    }
+  }
+  return values;
+}
+```
+
+Run: `npx vitest run src/features/forms/engine/resolveMapping.test.js` — expect PASS (3 tests, the 2 original plus this one). Then run the full suite once to confirm no regression in `fillPdf.test.js` or anywhere else that consumes `resolveMapping`.
+
+Commit this engine change on its own before moving to Step 2:
+```bash
+git add src/features/forms/engine/resolveMapping.js src/features/forms/engine/resolveMapping.test.js
+git commit -m "feat: resolveMapping supports matchValue for checkbox-group fields"
+```
+
+- [ ] **Step 2: Author the mapping using the Task 2 field report**
+
+Open `assets/forms/i-130-fields-report.txt` next to the actual I-130 PDF. The field names are self-descriptive (`PtXLineY_Description`) and confirmed against the real report: **Part 2 (`Pt2Line*`) is "Information About You" — the petitioner** — and **Part 4 (`Pt4Line*`) is "Information About Beneficiary."** Petitioner's current legal name is `Pt2Line4a_FamilyName[0]`/`Pt2Line4b_GivenName[0]`/`Pt2Line4c_MiddleName[0]`; beneficiary's is `Pt4Line4a_FamilyName[0]`/`Pt4Line4b_GivenName[0]` (note: the report has a typo in the PDF itself, `P4Line5a_FamilyName` instead of `Pt4Line5a_FamilyName`, for beneficiary's "other names used" — not needed for this mapping, just don't be alarmed by it when scanning the report). The report contains many repeated/secondary occurrences of name and address fields (other names used, interpreter, preparer, additional-information continuation sheets) — **only map the primary "current legal name"/"current address" occurrence for each role**; mapping every repeated occurrence is out of scope (YAGNI) for this plan.
+
+For every field in `PROFILE_SCHEMA` (Task 8) that has a corresponding box for the **petitioner** role and for the **beneficiary** role, add one entry using the exact field name string from the report (case-sensitive, copy exactly — do not retype from memory). Use the new `matchValue` capability for `biographic.gender` (two entries per role, one per checkbox — search the report for `Pt2Line9_Male`/`Pt2Line9_Female` for petitioner and the equivalent `Pt4Line*` gender checkboxes for beneficiary, confirming the exact field names from the report rather than assuming the line number). Skip fields that don't have a corresponding entry in `PROFILE_SCHEMA` (e.g. the mailing address's Apt/Ste/Flr *type* checkboxes have no equivalent in our schema, which only has a single free-text `unit` field — map `unit` to the `...AptSteFlrNumber...` text field only, and leave the type-selector checkboxes unmapped).
 
 Create `src/features/forms/mappings/i130-<edition>.json` (replace `<edition>` throughout, including the filename):
 ```json
@@ -1445,15 +1675,17 @@ Create `src/features/forms/mappings/i130-<edition>.json` (replace `<edition>` th
   "fields": [
     { "pdfField": "<field name from report for petitioner family name>", "source": { "role": "petitioner", "path": "biographic.familyName" } },
     { "pdfField": "<field name from report for petitioner given name>", "source": { "role": "petitioner", "path": "biographic.givenName" } },
+    { "pdfField": "<field name from report for petitioner gender-male checkbox>", "source": { "role": "petitioner", "path": "biographic.gender" }, "matchValue": "Male" },
+    { "pdfField": "<field name from report for petitioner gender-female checkbox>", "source": { "role": "petitioner", "path": "biographic.gender" }, "matchValue": "Female" },
     { "pdfField": "<field name from report for beneficiary family name>", "source": { "role": "beneficiary", "path": "biographic.familyName" } },
     { "pdfField": "<field name from report for beneficiary given name>", "source": { "role": "beneficiary", "path": "biographic.givenName" } }
   ]
 }
 ```
 
-Continue adding entries for every matching field discovered in the report (date of birth, place of birth, mailing address, etc.) for both roles — the four above are the minimum to make Task 11's test meaningful; add as many as the report supports.
+Continue adding entries for every matching field discovered in the report (date of birth, place of birth, mailing address, etc.) for both roles — the six above are the minimum to make Task 11's test meaningful; add as many as the report supports.
 
-- [ ] **Step 2: Write the sanity test**
+- [ ] **Step 3: Write the sanity test**
 
 `src/features/forms/mappings/i130-mapping.test.js`:
 ```js
@@ -1473,14 +1705,14 @@ describe('I-130 mapping config', () => {
 });
 ```
 
-(Replace `<edition>` in the import path to match the actual filename from Step 1.)
+(Replace `<edition>` in the import path to match the actual filename from Step 2.)
 
-- [ ] **Step 3: Run to verify it passes**
+- [ ] **Step 4: Run to verify it passes**
 
 Run: `npx vitest run src/features/forms/mappings/i130-mapping.test.js`
 Expected: PASS (2 tests). If it fails, the mapping file is missing required roles or has a copy-paste duplicate — fix the JSON, not the test.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add src/features/forms/mappings
@@ -1627,6 +1859,77 @@ export default function FormReview({ caseId, people, mappingConfig }) {
 Run: `npx vitest run src/features/forms/FormReview.test.jsx`
 Expected: PASS (1 test)
 
+**Correction (added after Task 10's review): `matchValue` fields must render as real checkboxes, not text inputs.** `resolveMapping` returns a real `boolean` for any field with `matchValue` (Task 9's gender fields, and any future checkbox-pair field). The reference code above renders every field — booleans included — through a plain `<input value={...}>`, which the DOM coerces to the literal text `"true"`/`"false"`. If a user edits that text (e.g. types `"false"` intending to un-check it), `onChange` stores the **string** `"false"` as the override. `fillPdf.js`'s checkbox branch (`if (value) field.check(); else field.uncheck();`) treats any non-empty string as truthy — so typing `"false"` actually **checks** the box, the opposite of the user's intent, with no error. This is a silent data-correctness defect on a real federal immigration form and must be closed before this component is considered done, not deferred.
+
+**Fix: render `matchValue` fields as an actual `<input type="checkbox">`,** so the override can only ever be a real boolean (`e.target.checked`), never a string. Add a test proving the override path actually reaches `fillPdf` correctly for both a plain text field and a checkbox field (the original test never exercised the override path at all, which is why this bug shipped unnoticed).
+
+Add to `FormReview.test.jsx` (extend the existing `mappingConfig`/`people` fixtures and add a new test, keeping the original test intact):
+```jsx
+const mappingConfigWithCheckbox = {
+  formType: 'I-130',
+  edition: '2025-03',
+  pdfAsset: '/assets/forms/i-130.pdf',
+  fields: [
+    { pdfField: 'PetitionerFamilyName', source: { role: 'petitioner', path: 'biographic.familyName' } },
+    { pdfField: 'PetitionerIsMale', source: { role: 'petitioner', path: 'biographic.gender' }, matchValue: 'Male' },
+  ],
+};
+
+const peopleWithGender = [
+  { id: 'p1', role: 'petitioner', display_name: 'Ana Gomez', profile: { biographic: { familyName: 'Gomez', gender: 'Female' } } },
+];
+
+// (add inside the existing describe('FormReview', ...) block)
+it('renders a matchValue field as a checkbox and passes the overridden boolean to fillPdf', async () => {
+  const { fillPdf } = await import('./engine/fillPdf');
+  fillPdf.mockClear();
+
+  render(<FormReview caseId="case-1" people={peopleWithGender} mappingConfig={mappingConfigWithCheckbox} />);
+
+  const checkbox = screen.getByRole('checkbox');
+  expect(checkbox.checked).toBe(false); // resolved: gender is 'Female', matchValue is 'Male'
+
+  fireEvent.click(checkbox); // user overrides to checked/true
+  expect(checkbox.checked).toBe(true);
+
+  fireEvent.click(screen.getByRole('button', { name: /generate/i }));
+
+  await waitFor(() => expect(fillPdf).toHaveBeenCalled());
+  const [, valuesPassedToFillPdf] = fillPdf.mock.calls[0];
+  expect(valuesPassedToFillPdf.PetitionerIsMale).toBe(true); // real boolean, not the string "true"
+});
+```
+
+Update `FormReview.jsx`'s render to branch on whether the field has `matchValue`:
+```jsx
+      <table>
+        <tbody>
+          {mappingConfig.fields.map((field) => (
+            <tr key={field.pdfField}>
+              <td>{field.pdfField}</td>
+              <td>
+                {'matchValue' in field ? (
+                  <input
+                    type="checkbox"
+                    checked={Boolean(mergedValues[field.pdfField])}
+                    onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.checked }))}
+                  />
+                ) : (
+                  <input
+                    value={mergedValues[field.pdfField] ?? ''}
+                    onChange={(e) => setOverrides((prev) => ({ ...prev, [field.pdfField]: e.target.value }))}
+                  />
+                )}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+```
+(Only the `<table>`/`<tbody>` block changes — the rest of `FormReview.jsx`, including `handleGenerate`, stays as originally written.)
+
+Run: `npx vitest run src/features/forms/FormReview.test.jsx` — expect PASS (2 tests). Run the full suite once to confirm no regressions, then commit this fix as part of Task 10 (fold into the same commit if not yet committed, or as a `fix:` commit if Task 10 was already committed before this correction was written).
+
 - [ ] **Step 5: Wire `FormReview` into `CaseDetail.jsx`**
 
 ```jsx
@@ -1670,12 +1973,14 @@ git commit -m "feat: form review + generate UI wired into case detail"
 
 - [ ] **Step 1: Write the test**
 
+**Correction (added before dispatch): the original loop below called `field.getText()` on every mapped field, but the real I-130 mapping includes `matchValue` (checkbox) fields as well as text fields — `PDFCheckBox` has no `getText()` method, so this would throw. The version below branches on whether the mapping entry has `matchValue` and asserts checkbox state via `isChecked()` instead, and no longer skips falsy-but-meaningful values (a resolved `false` for an unchecked box is a real, assertable value, not "nothing to check").**
+
 `src/features/forms/i130-e2e.test.js`:
 ```js
 // @vitest-environment node
 import { readFileSync } from 'node:fs';
 import { PDFDocument } from 'pdf-lib';
-import mappingConfig from './mappings/i130-<edition>.json';
+import mappingConfig from './mappings/i130-2024-04.json';
 import { resolveMapping } from './engine/resolveMapping';
 import { fillPdf } from './engine/fillPdf';
 
@@ -1717,15 +2022,19 @@ describe('I-130 end-to-end generation', () => {
 
     for (const entry of mappingConfig.fields) {
       const expected = values[entry.pdfField];
-      if (!expected) continue;
       const field = form.getField(entry.pdfField);
-      expect(field.getText()).toBe(expected);
+
+      if ('matchValue' in entry) {
+        expect(field.isChecked()).toBe(expected);
+      } else if (expected) {
+        // Empty strings are legitimately unassertable (no value to compare against
+        // a rendered field), but a real resolved value must round-trip exactly.
+        expect(field.getText()).toBe(expected);
+      }
     }
   });
 });
 ```
-
-(Replace `<edition>` with the actual filename from Task 9.)
 
 - [ ] **Step 2: Run to verify it passes**
 
@@ -1753,3 +2062,237 @@ git commit -m "test: end-to-end I-130 generation against the real USCIS PDF"
 **Placeholder scan:** the only bracketed placeholders remaining are `<edition>` in filenames/imports (Tasks 9, 10, 11) and field-name placeholders inside the Task 9 mapping JSON template — both are intentional, since the real values are discovered by executing Task 2's spike and Task 9's manual field-matching, not knowable in advance. Every other step has complete, runnable code.
 
 **Type consistency:** `resolveMapping(mappingConfig, caseContext)` and `fillPdf(pdfBytes, fieldValues)` signatures match across Tasks 3, 10, and 11. `usePeopleForCase` return shape (`{ id, display_name, role, profile }`) matches how Tasks 8 and 10 consume `people`. `PROFILE_SCHEMA` field `key` format (`section.fieldName`) matches the `path` values used in Task 9's mapping `source.path`.
+
+---
+
+### Task 12: Final-review fixes (asset serving, date formatting, generate error handling)
+
+**Context:** the final whole-branch review (after all 11 tasks passed their own task-scoped reviews) found that every task-level test either mocked `fetch` or bypassed it via `readFileSync`, so nothing had actually exercised the real browser `fetch` path — and it's broken. Two Critical/Important findings from that review are fixed here.
+
+**Files:**
+- Move: `assets/forms/i-130.pdf` → `public/forms/i-130.pdf`, `assets/forms/i-130-fields-report.txt` → `public/forms/i-130-fields-report.txt` (git mv, preserve history)
+- Modify: `src/features/forms/mappings/i130-2024-04.json`, `src/features/forms/mappings/i130-mapping.test.js` (path only, if needed), `src/features/forms/i130-e2e.test.js` (path only), `src/features/forms/engine/resolveMapping.js`, `resolveMapping.test.js`, `src/features/forms/FormReview.jsx`, `FormReview.test.jsx`
+
+**Interfaces:**
+- Modifies mapping config shape: adds `pdfUrl` (the browser-fetchable absolute path, e.g. `/forms/i-130.pdf`) alongside the existing `pdfAsset` (stays a repo-root-relative filesystem path for scripts/tests, now pointing at `public/forms/i-130.pdf`). `FormReview.jsx` fetches `mappingConfig.pdfUrl`, not `pdfAsset`.
+- Modifies `resolveMapping`: a mapping entry may now also carry `format: "date"`, which converts an ISO `YYYY-MM-DD` profile value to `MM/DD/YYYY` before it's written to the PDF (USCIS forms print dates in `mm/dd/yyyy`, and the profile's HTML `<input type="date">` always yields ISO).
+
+#### Fix 1: Serve the PDF asset correctly (Critical)
+
+**Problem:** `FormReview.jsx` does `fetch(mappingConfig.pdfAsset)` where `pdfAsset` is the repo-root-relative fs path `"assets/forms/i-130.pdf"`. There is no `public/` directory in this project, and Vite only serves `public/` (at dev and build time) or files pulled into the module graph via `import` — a bare `assets/` folder at the repo root is served by neither. The path also has no leading slash, so even if it were served, it would resolve relative to the current route (e.g. `/cases/assets/forms/i-130.pdf` from `/cases/:caseId`), not the site root. In the real running app, clicking "Generate" fetches an HTML 404 page and `fillPdf` fails trying to parse it as a PDF — this was never caught because every test either mocks `fetch` entirely or reads the file from disk directly, bypassing HTTP altogether.
+
+- [ ] **Step 1: Move the asset into `public/`**
+
+```bash
+mkdir -p public/forms
+git mv assets/forms/i-130.pdf public/forms/i-130.pdf
+git mv assets/forms/i-130-fields-report.txt public/forms/i-130-fields-report.txt
+```
+
+(Leave `assets/forms/i-485.pdf`, `i-765.pdf`, `i-864.pdf` where they are — those are for future fast-follow form plans and untouched by this fix. If `assets/forms/` ends up empty of tracked files, that's fine; it still holds those three untracked personal-archive PDFs.)
+
+- [ ] **Step 2: Update the mapping config**
+
+In `src/features/forms/mappings/i130-2024-04.json`, change:
+```json
+  "pdfAsset": "assets/forms/i-130.pdf",
+```
+to:
+```json
+  "pdfAsset": "public/forms/i-130.pdf",
+  "pdfUrl": "/forms/i-130.pdf",
+```
+
+- [ ] **Step 3: Update `FormReview.jsx` to fetch `pdfUrl`**
+
+Change the one line in `handleGenerate`:
+```js
+    const response = await fetch(mappingConfig.pdfUrl);
+```
+(was `fetch(mappingConfig.pdfAsset)`).
+
+- [ ] **Step 4: Update `FormReview.test.jsx`'s fixture**
+
+Add `pdfUrl: '/forms/i-130.pdf'` alongside the existing `pdfAsset` field in both `mappingConfig` fixtures in the test file (the mock `global.fetch` doesn't care about the exact value, but the fixture should reflect the real shape so the test doesn't silently drift from reality).
+
+- [ ] **Step 5: Update `i130-e2e.test.js`'s file read**
+
+Change:
+```js
+    const blankPdfBytes = readFileSync(new URL('../../../assets/forms/i-130.pdf', import.meta.url));
+```
+to:
+```js
+    const blankPdfBytes = readFileSync(new URL('../../../public/forms/i-130.pdf', import.meta.url));
+```
+
+- [ ] **Step 6: Check `i130-mapping.test.js` needs no change**
+
+Its `pdfPath = path.join(repoRoot, mappingConfig.pdfAsset)` logic works unchanged since `pdfAsset` is still a repo-root-relative fs path — it now just resolves to `public/forms/i-130.pdf` instead of `assets/forms/i-130.pdf`. Run it to confirm: `npx vitest run src/features/forms/mappings/i130-mapping.test.js` — expect PASS (3 tests), no code change needed here.
+
+- [ ] **Step 7: Verify the real fetch path works — not just that tests pass**
+
+This is the step the original tasks skipped. Start the dev server (`npm run dev`) and, in an actual browser (or the project's browser-preview tooling), navigate to a case, click "Generate I-130", and confirm a real filled PDF downloads — not an HTML error. This closes the gap the final review found: passing tests alone didn't prove this path worked.
+
+#### Fix 2: Format dates as `MM/DD/YYYY` before writing them to the PDF (Important)
+
+**Problem:** `ProfileEditor`'s `dateOfBirth` field is an HTML `<input type="date">`, which always yields ISO `YYYY-MM-DD`. That raw string is currently transcribed verbatim into the PDF's date fields, which print as `mm/dd/yyyy` on the real I-130. `1985-04-02` would print into a box formatted for `mm/dd/yyyy`, which is non-conforming on a real federal filing. The e2e test only asserted the value round-trips unchanged, so it passed without validating the *format* was actually correct for the destination field.
+
+- [ ] **Step 1: Write the failing test**
+
+Add to `src/features/forms/engine/resolveMapping.test.js` (inside the existing `describe` block):
+```js
+  it('formats an ISO date (YYYY-MM-DD) to MM/DD/YYYY when the entry has format: "date"', () => {
+    const mappingConfig = {
+      fields: [{ pdfField: 'Pt2Line8_DateofBirth', source: { role: 'petitioner', path: 'biographic.dateOfBirth' }, format: 'date' }],
+    };
+    const caseContext = { peopleByRole: { petitioner: { biographic: { dateOfBirth: '1985-04-02' } } } };
+
+    expect(resolveMapping(mappingConfig, caseContext)).toEqual({
+      Pt2Line8_DateofBirth: '04/02/1985',
+    });
+  });
+```
+
+Run: `npx vitest run src/features/forms/engine/resolveMapping.test.js` — expect FAIL (no `format` handling exists yet).
+
+- [ ] **Step 2: Implement the format handling in `resolveMapping.js`**
+
+```js
+import { getPath } from '../../../lib/pathUtils';
+
+export function resolveMapping(mappingConfig, caseContext) {
+  const values = {};
+  for (const entry of mappingConfig.fields) {
+    const person = caseContext.peopleByRole[entry.source.role];
+    const rawValue = person ? getPath(person, entry.source.path) : undefined;
+
+    if ('matchValue' in entry) {
+      values[entry.pdfField] = rawValue === entry.matchValue;
+    } else {
+      values[entry.pdfField] = applyFormat(rawValue, entry.format) ?? '';
+    }
+  }
+  return values;
+}
+
+function applyFormat(rawValue, format) {
+  if (format === 'date' && typeof rawValue === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(rawValue)) {
+    const [year, month, day] = rawValue.split('-');
+    return `${month}/${day}/${year}`;
+  }
+  return rawValue;
+}
+```
+
+Run again — expect PASS (all `resolveMapping.test.js` tests, including the two pre-existing ones and this new one). Run the full suite once to confirm no regressions.
+
+- [ ] **Step 3: Add `"format": "date"` to every `dateOfBirth` entry in the real mapping**
+
+In `src/features/forms/mappings/i130-2024-04.json`, both the petitioner and beneficiary `biographic.dateOfBirth` entries need `"format": "date"` added:
+```json
+    { "pdfField": "form1[0].#subform[1].Pt2Line8_DateofBirth[0]", "source": { "role": "petitioner", "path": "biographic.dateOfBirth" }, "format": "date" },
+```
+```json
+    { "pdfField": "form1[0].#subform[4].Pt4Line9_DateOfBirth[0]", "source": { "role": "beneficiary", "path": "biographic.dateOfBirth" }, "format": "date" },
+```
+
+- [ ] **Step 4: Update `i130-e2e.test.js`'s expected assertion**
+
+The e2e test's assertion loop already does `expect(field.getText()).toBe(expected)` where `expected = values[entry.pdfField]` — since `values` now reflects the formatted date automatically (no hardcoded date string in the assertion itself), **no change to the assertion loop is needed**. Just re-run it: `npx vitest run src/features/forms/i130-e2e.test.js` — expect PASS, now actually asserting `04/02/1985`/`11/15/1990` (not the ISO strings) landed in the PDF's date fields. If you want extra confidence, log the resolved `values` for the two date fields once during a manual run and eyeball the format.
+
+- [ ] **Step 5: Run the full suite and commit**
+
+```bash
+npx vitest run
+git add public/forms src/features/forms/mappings/i130-2024-04.json src/features/forms/mappings/i130-mapping.test.js src/features/forms/i130-e2e.test.js src/features/forms/engine/resolveMapping.js src/features/forms/engine/resolveMapping.test.js src/features/forms/FormReview.jsx src/features/forms/FormReview.test.jsx
+git commit -m "fix: serve PDF asset correctly and format dates as MM/DD/YYYY
+
+Final whole-branch review found the real browser fetch path was broken
+(no public/ dir, relative path) -- every test either mocked fetch or read
+the file from disk directly, so nothing caught it. Moves the asset to
+public/forms/, adds a pdfUrl field to the mapping config for the browser
+fetch path (pdfAsset stays the fs path for scripts/tests). Also found ISO
+dates (YYYY-MM-DD, from the HTML date input) were being written verbatim
+into MM/DD/YYYY-formatted PDF date fields -- adds a format: \"date\" option
+to resolveMapping and applies it to both dateOfBirth mapping entries."
+```
+
+#### Fix 3: Error handling and in-flight guard on Generate (Important)
+
+**Problem:** `handleGenerate` has no try/catch and no loading/disabled state. Combined with Fix 1's bug, a failed fetch previously produced a silent, undebuggable failure — clicking Generate did nothing with no feedback. Even after Fix 1, a real network hiccup, a `fillPdf` error, or a Supabase insert failure should surface to the user rather than vanish as an unhandled promise rejection, and the button should not be clickable again mid-generation.
+
+- [ ] **Step 1: Add loading/error state and guard the fetch response**
+
+In `FormReview.jsx`, add state and wrap `handleGenerate`'s body:
+```jsx
+  const [generating, setGenerating] = useState(false);
+  const [generateError, setGenerateError] = useState('');
+
+  async function handleGenerate() {
+    setGenerating(true);
+    setGenerateError('');
+    try {
+      const response = await fetch(mappingConfig.pdfUrl);
+      if (!response.ok) {
+        throw new Error(`Could not load the blank PDF (status ${response.status})`);
+      }
+      const blankBytes = new Uint8Array(await response.arrayBuffer());
+      const filledBytes = await fillPdf(blankBytes, mergedValues);
+
+      const blob = new Blob([filledBytes], { type: 'application/pdf' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${mappingConfig.formType}.pdf`;
+      link.click();
+      URL.revokeObjectURL(url);
+
+      await supabase.from('generated_forms').insert({
+        case_id: caseId,
+        form_type: mappingConfig.formType,
+        mapping_version: mappingConfig.edition,
+      });
+    } catch (err) {
+      setGenerateError(err.message);
+    } finally {
+      setGenerating(false);
+    }
+  }
+```
+
+- [ ] **Step 2: Disable the button while generating and show the error**
+
+```jsx
+      <button type="button" onClick={handleGenerate} disabled={generating}>
+        {generating ? 'Generating…' : `Generate ${mappingConfig.formType}`}
+      </button>
+      {generateError && <p role="alert">{generateError}</p>}
+```
+
+- [ ] **Step 3: Add a test for the failure path**
+
+Add to `FormReview.test.jsx`:
+```jsx
+  it('shows an error and re-enables the button if the PDF fetch fails', async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 404 });
+
+    render(<FormReview caseId="case-1" people={people} mappingConfig={mappingConfig} />);
+    fireEvent.click(screen.getByRole('button', { name: /generate/i }));
+
+    await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument());
+    expect(screen.getByRole('button', { name: /generate/i })).not.toBeDisabled();
+  });
+```
+(Reset `global.fetch` back to the success mock in a `beforeEach`/`afterEach` if this test runs alongside the existing ones and ordering matters — check the existing file's structure and adapt.)
+
+- [ ] **Step 4: Run and commit**
+
+```bash
+npx vitest run src/features/forms/FormReview.test.jsx
+npx vitest run
+git add src/features/forms/FormReview.jsx src/features/forms/FormReview.test.jsx
+git commit -m "fix: surface errors and prevent double-submit on Generate"
+```
+
+---
